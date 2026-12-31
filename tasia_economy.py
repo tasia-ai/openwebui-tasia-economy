@@ -178,6 +178,10 @@ class Wallet:
                 raise ValueError("Wallet update failed")
 
     def reserve(self, uid, request, model, amount):
+        if self.v.https_check:
+            if self.v.mode != "simulate":
+                raise ValueError("HTTPS checks only support simulation")
+            return self.check_https(uid, amount + self.v.minimum_balance)
         with self.session() as run:
             balance = self.balance(run, uid)
             if balance < amount + self.v.minimum_balance:
@@ -208,6 +212,32 @@ class Wallet:
                 )
                 self.adjust(run, uid, -amount)
             return balance
+
+    @staticmethod
+    def check_https(uid, required):
+        from pathlib import Path
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        config = json.loads(Path(os.getenv(
+            "TASIA_CONNECTOR_FILE", "/app/backend/data/.tasia-wallet/client.json"
+        )).read_text())
+        url = httpx.URL(config["url"])
+        if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
+            raise ValueError("Invalid connector URL")
+        key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(config["private_key"]))
+        nonce = uuid.uuid4().hex
+        payload = json.dumps(dict(ts=int(time.time()), nonce=nonce, avatar=uid, required=required)).encode()
+        signature = key.sign(b"tasia.wallet.v1\n" + payload).hex()
+        response = httpx.post(
+            url, content=payload, timeout=7, trust_env=False, follow_redirects=False,
+            headers={"Content-Type": "application/json", "X-Tasia-Signature": signature},
+        )
+        response.raise_for_status()
+        result = response.json()
+        if result.get("nonce") != nonce or result.get("sufficient") is not True:
+            raise ValueError("Insufficient funds or unavailable wallet")
+        # Never disclose the actual wallet balance to the chat backend.
+        return "verified"
 
     def finish(self, uid, request, cost=None, prompt=0, completion=0):
         if self.v.mode != "live" or os.getenv("TASIA_ALLOW_LIVE") != "YES":
@@ -255,6 +285,7 @@ class Pipe:
         database: str = "grid_money"
         username: str = "tasia_billing"
         tls: bool = True
+        https_check: bool = False
         wallet_table: str = "balances"
         uuid_column: str = "userUUID"
         balance_column: str = "balance"
@@ -282,6 +313,8 @@ class Pipe:
         self, body: dict, __user__: dict, __event_emitter__=None, __task__=None
     ):
         v = self.valves.model_copy()
+        if v.https_check and v.mode != "simulate":
+            raise ValueError("HTTPS checks only support simulation")
         if os.getenv("TASIA_SIMULATION_ONLY") == "1":
             if v.mode != "simulate" or not v.require_uuid_subject:
                 raise ValueError("Strict simulation required")
@@ -393,7 +426,8 @@ class Pipe:
                         f"Check ledger before retrying • {request}"
                     ) from None
             if __event_emitter__:
-                status = f"{v.mode} · {p} in / {c} out · {v.currency}{Decimal(cost)/UNIT} · balance {v.currency}{balance}"
+                wallet_status = "wallet verified" if v.https_check else f"balance {v.currency}{balance}"
+                status = f"{v.mode} · {p} in / {c} out · {v.currency}{Decimal(cost)/UNIT} · {wallet_status}"
                 try:
                     await __event_emitter__(
                         {

@@ -95,6 +95,21 @@ class Package(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "locked"):
                 Wallet(self.v).finish(UID, "ignored")
 
+    def test_https_check(self):
+        self.v.https_check = True
+        self.v.minimum_balance = 3
+        with patch.object(Wallet, "connect", side_effect=AssertionError("SQL fallback")), \
+             patch.object(Wallet, "check_https", return_value="verified") as check:
+            with self.assertRaisesRegex(ValueError, "only support simulation"):
+                self.chat()
+            check.assert_not_called()
+            self.v.mode = "simulate"
+            self.assertEqual(self.chat(), "Hello")
+            check.assert_called_once_with(UID, 10)
+            check.side_effect = ValueError("unavailable")
+            with self.assertRaisesRegex(ValueError, "Check SSO"):
+                self.chat()
+
     def test_identification(self):
         for u in [
             {},

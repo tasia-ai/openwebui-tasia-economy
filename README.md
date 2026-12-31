@@ -140,6 +140,29 @@ The email must be a canonical UUID followed by @ and your configured domain. The
 
 Start with SELECT permission only. Use a test avatar with enough balance, submit a short prompt, and check the simulated usage status and unchanged wallet. Try an unlinked user and an underfunded account. Neither should reach the provider for a priced model.
 
+### Optional signed HTTPS wallet check (simulation only)
+
+For a grid without database TLS, serve `wallet_check.php` via HTTPS on the
+database host with PHP 8.2+, sodium and PDO MySQL. Keep the database on loopback.
+Use a PHP-readable INI outside the web root with `username`, `password`,
+`port=3306` and `database=money` on separate lines. Prefer a dedicated account
+with only SELECT on `balances.user` and `balances.balance`. The handler uses a
+fixed read-only transaction and returns a boolean, never a balance. It neither
+creates missing wallets nor writes transaction records.
+
+Generate a fresh Ed25519 key pair with a trusted library. Replace
+`REPLACE_WITH_PUBLIC_KEY_HEX` with the raw public key in hex. Store only on the
+WebUI backend a restricted JSON file at `TASIA_CONNECTOR_FILE` (default
+`/app/backend/data/.tasia-wallet/client.json`) with `url` (absolute HTTPS URL)
+and `private_key` (32-byte raw private seed, hex). Never put it in Valves.
+The WebUI backend requires `cryptography` and `httpx`. Set `https_check=true`,
+`mode=simulate`, `TASIA_ALLOW_LIVE=NO` and leave `TASIA_DB_PASSWORD` unset.
+The signature covers the exact request, threshold, nonce, UUID and timestamp.
+Keep clocks synchronized within 30 seconds; duplicates within that window can
+only repeat the same read. No fallback to unencrypted remote SQL. Verify unsigned
+requests get 403 and a signed nonexistent wallet returns `sufficient=false`.
+Restrict ingress to WebUI where possible. Do not use this endpoint for settlement.
+
 ## 5. Before allowing live deductions
 
 **Direct SQL support assumes a unique text UUID and an authoritative integer wallet in a transactional database.** Every writer including the OpenSim money service must honor row locking or atomic balance updates. If your money server caches balances, calculates them from transactions, requires its own transfer records or uses a separate accounting API, keep simulation enabled and adapt the wallet code first. This implementation debits a wallet and records the charge in a separate ledger. It does not credit a treasury account.
