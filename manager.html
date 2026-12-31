@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Tasia • Model manager</title
+  ><link rel="stylesheet" href="/ui.css" />
+  <header>
+    <strong>TASIA / ECONOMY</strong
+    ><span>Open WebUI &nbsp; · &nbsp; Admin</span>
+  </header>
+  <main>
+    <h1>Model manager</h1>
+    <p>
+      Prices per 1,000 tokens in wallet units. Zero on both rates means free.
+    </p>
+    <section>
+      <input
+        id="provider"
+        value="MAIN"
+        aria-label="Provider"
+        placeholder="Provider alias"
+      />
+      <button id="discover">Discover models</button
+      ><input
+        id="mid"
+        placeholder="Exact model ID"
+        aria-label="New model ID"
+      /><button id="add">Add disabled</button>
+      <details>
+        <summary>Discovery rules · first match wins for new models</summary>
+        <textarea id="rules" aria-label="Rules" rows="4">
+[{"pattern":"*-preview","enabled":false}]</textarea>
+        <p>
+          Set pattern, enabled, input, output and optional group. Save rules
+          locally with Export.
+        </p>
+      </details>
+    </section>
+    <section>
+      <div class="line">
+        <input
+          id="query"
+          placeholder="Filter by provider or model"
+          aria-label="Filter"
+        />
+        <select id="state" aria-label="Status">
+          <option>All states</option>
+          <option>Enabled</option>
+          <option>Disabled</option>
+        </select>
+        <button id="select">Select filtered</button
+        ><button id="clear">Clear selection</button><strong id="count"></strong>
+      </div>
+      <div class="line">
+        <select id="action" aria-label="Bulk action">
+          <option>Enable</option>
+          <option>Disable</option>
+          <option>Set prices</option>
+          <option>Free</option>
+          <option>Change %</option>
+          <option>Set group</option>
+          <option>Remove</option>
+        </select>
+        <input
+          id="a"
+          placeholder="Input / % / group ID"
+          aria-label="Input, percentage or group"
+        /><input id="b" placeholder="Output rate" aria-label="Output" />
+        <button id="apply">Apply to selection</button
+        ><button id="undo">Undo</button>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th></th>
+              <th>Model</th>
+              <th>Provider</th>
+              <th>Enabled</th>
+              <th>Input</th>
+              <th>Output</th>
+              <th>Group ID</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <footer>
+      <button id="reload">Reload</button><button id="export">Export</button
+      ><label>Import <input id="file" type="file" accept=".json" /></label
+      ><button id="preview">Preview changes</button>
+    </footer>
+    <p id="info" role="status"></p>
+    <dialog id="dialog">
+      <h2>Review changes</h2>
+      <pre id="diff"></pre>
+      <button id="cancel">Cancel</button>
+      <button id="save">Save to Open WebUI</button>
+    </dialog>
+  </main>
+  <script src="/ui.js"></script>
+</html>
