@@ -16,7 +16,7 @@ def inject(file, functions, allow_pipe=False):
             raise RuntimeError(node.name)
         model = ", form_data.get('model')" if allow_pipe else ""
         lines.insert(node.body[0].lineno - 1,
-                     f"    from tasia_guard import guard\n    guard(user{model})\n")
+                     f"    from tasia_guard import guard\n    await guard(user{model})\n")
     text = "".join(lines)
     compile(text, file, "exec")
     path.write_text(text)
@@ -33,4 +33,10 @@ marker = "app.include_router(functions.router,"
 text = main.read_text()
 if text.count(marker) != 1:
     raise RuntimeError("Review router ordering")
-main.write_text(text.replace(marker, "import tasia_admin\napp.include_router(tasia_admin.router)\n" + marker))
+startup = "    app.state.startup_complete = True"
+shutdown = "    await app_connections.close()"
+if text.count(startup) != 1 or text.count(shutdown) != 1:
+    raise RuntimeError("Review startup hooks")
+text = text.replace(startup, "    tasia_job = asyncio.create_task(tasia_admin.maintenance())\n"+startup)
+text = text.replace(shutdown, "    tasia_job.cancel()\n    await asyncio.gather(tasia_job,return_exceptions=True)\n"+shutdown)
+main.write_text(text.replace(marker, "import tasia_admin\napp.include_router(tasia_admin.router)\napp.include_router(tasia_admin.resident)\n" + marker))

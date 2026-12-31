@@ -1,0 +1,149 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const write = (id, value) => (byId(id).textContent = value);
+const money = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+const modes = new Map([
+  ["live", ["Live", "Paid usage can debit your wallet."]],
+  ["simulate", ["Simulation", "Your balance may be checked, but no funds are debited."]],
+  ["off", ["Billing off", "Wallet billing is disabled."]],
+]);
+let revision = null;
+let busy = false;
+
+async function post(endpoint, data) {
+  const response = await fetch("./" + endpoint, {
+    method: "POST",
+    mode: "same-origin",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Manager": "same-origin" },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error();
+  return response;
+}
+
+function text(value) {
+  if (typeof value !== "string") throw new Error();
+  return value;
+}
+
+function whole(value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error();
+  return value;
+}
+
+function rate(value) {
+  if (typeof value !== "number" && !/^\d+(\.\d+)?$/.test(text(value)))
+    throw new Error();
+  if (!Number.isFinite(Number(value)) || Number(value) < 0) throw new Error();
+  return value;
+}
+
+function populate(id, records, empty, values) {
+  const body = byId(id);
+  body.replaceChildren();
+  if (!Array.isArray(records)) throw new Error();
+  for (const record of records) {
+    const row = body.insertRow();
+    for (const value of values(record)) row.insertCell().textContent = value;
+  }
+  if (!records.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = body.closest("table").tHead.rows[0].cells.length;
+    cell.textContent = empty;
+  }
+}
+
+function render(data) {
+  if (!modes.has(data.mode) || !text(data.revision).trim() ||
+      !text(data.currency).trim() || typeof data.consent !== "boolean" ||
+      typeof data.unlimited !== "boolean") throw new Error();
+  const [mode, description] = modes.get(data.mode);
+  write("mode", mode);
+  write("billing", description);
+  document.querySelectorAll(".currency").forEach((el) => {
+    el.textContent = data.currency;
+  });
+  if (data.balance !== null && !Number.isSafeInteger(data.balance)) throw new Error();
+  write("amount", data.balance === null ? "Unavailable" :
+    `${data.balance.toLocaleString()} ${data.currency}`);
+  const threshold = whole(data.low_balance);
+  write("notice", data.balance !== null && data.balance <= threshold ?
+    `Low balance · threshold ${threshold.toLocaleString()} ${data.currency}` : "");
+  write("member", text(data.member) || "Standard");
+  write("discount", `${whole(data.discount)}%`);
+  write("day", data.unlimited ? "Unlimited" : whole(data.daily_remaining).toLocaleString());
+  write("month", data.unlimited ? "Unlimited" : whole(data.monthly_remaining).toLocaleString());
+  populate("models", data.models, "No models available.", (model) => [
+    text(model.provider), text(model.id), rate(model.input), rate(model.output),
+  ]);
+  populate("history", data.transactions, "No recent transactions.", (tx) => [
+    new Date(whole(tx.created) * 1000).toLocaleString(),
+    text(tx.model), text(tx.state), whole(tx.prompt_tokens).toLocaleString(),
+    whole(tx.completion_tokens).toLocaleString(),
+    money.format(whole(tx.micros) / 1_000_000), whole(tx.charged).toLocaleString(),
+  ]);
+  byId("consent").checked = data.consent;
+  byId("daily").value = whole(data.daily_limit);
+  byId("monthly").value = whole(data.monthly_limit);
+  revision = data.revision;
+}
+
+async function update(preferences = null) {
+  if (busy) return;
+  busy = true;
+  revision = null;
+  byId("dashboard").hidden = true;
+  byId("save").disabled = byId("refresh").disabled = true;
+  byId("status").removeAttribute("data-error");
+  write("status", preferences ? "Saving preferences…" : "Loading your wallet…");
+  try {
+    if (preferences) await post("preferences", preferences);
+    const response = await post("overview", {});
+    render(await response.json());
+    byId("dashboard").hidden = false;
+    byId("save").disabled = false;
+    write("status", (preferences ? "Preferences saved. " : "") +
+      `Updated at ${new Date().toLocaleTimeString()}.`);
+    if (preferences) byId("save").focus();
+  } catch {
+    byId("status").toggleAttribute("data-error", true);
+    write("status", preferences ?
+      "Could not confirm your changes. Refresh to check your current preferences before trying again." :
+      "Wallet unavailable. Check your sign-in and refresh.");
+  } finally {
+    busy = false;
+    byId("refresh").disabled = false;
+  }
+}
+
+for (const id of ["daily", "monthly"]) {
+  const input = byId(id);
+  input.addEventListener("input", () => {
+    input.setCustomValidity(/^\d+$/.test(input.value) &&
+      Number.isSafeInteger(Number(input.value)) ? "" : "Enter a whole amount of zero or more.");
+  });
+}
+byId("preferences").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (busy || !revision) return;
+  update({
+    consent: byId("consent").checked,
+    daily_limit: whole(Number(byId("daily").value)),
+    monthly_limit: whole(Number(byId("monthly").value)),
+    revision,
+  });
+});
+byId("refresh").addEventListener("click", () => {
+  byId("daily").setCustomValidity("");
+  byId("monthly").setCustomValidity("");
+  update();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) update();
+});
+update();

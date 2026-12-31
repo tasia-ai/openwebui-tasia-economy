@@ -7,3 +7,6 @@
 !manager.html
 !ui.css
 !ui.js
+!grid_client.py
+!grid_ledger.py
+!resident.*

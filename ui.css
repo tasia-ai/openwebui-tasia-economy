@@ -122,3 +122,57 @@ dialog::backdrop {
 #count {
   color: #006955;
 }
+[hidden] { display: none !important; }
+nav { margin-top: 20px; }
+nav button[aria-pressed=true], #configure {
+  color: white;
+  background: #006955;
+}
+button:disabled { opacity: .5; cursor: default; }
+#modeBadge:not(:empty) {
+  background: #d7eee8;
+  color: #006955;
+  border-radius: 20px;
+  padding: 6px 15px;
+}
+#modeBadge.live { background: #ffe4dc; color: #99370d; }
+#info:not(:empty) {
+  padding: 12px;
+  background: #e2edf5;
+  border-left: 4px solid #406a82;
+  overflow-wrap: anywhere;
+}
+h2 { font-size: 19px; margin: 0 0 6px; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+  gap: 16px;
+  width: 100%;
+}
+.grid label { font-weight: 600; color: #496375; min-width: 0; }
+.grid input, .grid select, #summary strong {
+  display: block;
+  margin-top: 6px;
+  font-weight: 400;
+  color: #182637;
+}
+.grid input:not([type=checkbox]), .grid select, #schedule { width: 100%; }
+#schedule section { padding: 0; border: 0; margin: 0; }
+#summary div { background: #eff9f7; border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
+#summary strong { font-size: 22px; }
+#rules td:last-child { white-space: nowrap; }
+#rules input[name=pattern], td select { width: 180px; }
+#transactions td { max-width: 280px; overflow-wrap: anywhere; }
+footer {
+  position: sticky;
+  bottom: 0;
+  background: #f3f5f8;
+  padding: 12px 0;
+}
+@media (max-width: 650px) {
+  main { margin: 18px auto; }
+  section { padding: 12px; }
+  footer { position: static; }
+  h1 { font-size: 28px; }
+  footer label { min-width: 0; }
+}

@@ -11,7 +11,17 @@
     ><span>Open WebUI &nbsp; · &nbsp; Admin</span>
   </header>
   <main>
-    <h1>Model manager</h1>
+    <div class="line"><h1>Economy manager</h1><strong id="modeBadge"></strong></div>
+    <nav class="line" aria-label="Administration">
+      <button data-panel="models" aria-pressed="true">Models</button>
+      <button data-panel="discovery">Discovery rules</button>
+      <button data-panel="billing" hidden>Wallet &amp; billing</button>
+      <button data-panel="benefits" hidden>Group benefits</button>
+      <button data-panel="activity" hidden>Usage &amp; transactions</button>
+      <a id="portalLink" href="../tasia-wallet/" hidden>My wallet</a>
+    </nav>
+    <p id="info" role="status"></p>
+    <div id="models" class="panel">
     <p>
       Prices per 1,000 tokens in wallet units. Zero on both rates means free.
     </p>
@@ -28,15 +38,7 @@
         placeholder="Exact model ID"
         aria-label="New model ID"
       /><button id="add">Add disabled</button>
-      <details>
-        <summary>Discovery rules · first match wins for new models</summary>
-        <textarea id="rules" aria-label="Rules" rows="4">
-[{"pattern":"*-preview","enabled":false}]</textarea>
-        <p>
-          Set pattern, enabled, input, output and optional group. Save rules
-          locally with Export.
-        </p>
-      </details>
+      <button id="discoverAll" hidden>Discover all providers</button>
     </section>
     <section>
       <div class="line">
@@ -50,7 +52,21 @@
           <option>Enabled</option>
           <option>Disabled</option>
         </select>
-        <button id="select">Select filtered</button
+          <select id="aliasFilter" aria-label="Provider filter"></select>
+          <button id="providerOn" disabled>Enable provider</button>
+          <button id="providerOff" disabled>Disable provider</button>
+          <select id="sort" aria-label="Sort models">
+            <option value="">Catalog order</option><option value="id">Model</option>
+            <option value="provider">Provider</option><option value="enabled">Enabled</option>
+            <option value="input">Input price</option><option value="output">Output price</option>
+            <option value="group">Access group</option>
+          </select>
+          <button id="direction" aria-label="Reverse sort" aria-pressed="false">Ascending</button>
+          <select id="groupFilter" aria-label="Group filter"></select>
+          <select id="priceFilter" aria-label="Price filter"><option>All prices</option><option>Free</option><option>Paid</option></select>
+          <button id="selectAll">Select all</button>
+          <button id="invert">Invert filtered</button>
+          <button id="select">Select filtered</button
         ><button id="clear">Clear selection</button><strong id="count"></strong>
       </div>
       <div class="line">
@@ -58,9 +74,13 @@
           <option>Enable</option>
           <option>Disable</option>
           <option>Set prices</option>
+          <option>Set input</option>
+          <option>Set output</option>
           <option>Free</option>
           <option>Change %</option>
+          <option>Multiply prices</option>
           <option>Set group</option>
+          <option>Clear group</option>
           <option>Remove</option>
         </select>
         <input
@@ -68,6 +88,7 @@
           placeholder="Input / % / group ID"
           aria-label="Input, percentage or group"
         /><input id="b" placeholder="Output rate" aria-label="Output" />
+        <select id="bulkGroup" aria-label="Bulk group" hidden></select>
         <button id="apply">Apply to selection</button
         ><button id="undo">Undo</button>
       </div>
@@ -75,13 +96,13 @@
         <table>
           <thead>
             <tr>
-              <th></th>
+              <th><input type="checkbox" id="toggleFiltered" aria-label="Toggle all filtered models"></th>
               <th>Model</th>
               <th>Provider</th>
               <th>Enabled</th>
               <th>Input</th>
               <th>Output</th>
-              <th>Group ID</th>
+              <th>Access group</th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
@@ -89,11 +110,47 @@
       </div>
     </section>
     <footer>
-      <button id="reload">Reload</button><button id="export">Export</button
+      <button id="reload">Reload</button><button id="restore" hidden>Restore previous catalog</button><button id="export">Export</button
       ><label>Import <input id="file" type="file" accept=".json" /></label
       ><button id="preview">Preview changes</button>
     </footer>
-    <p id="info" role="status"></p>
+    </div>
+    <div id="discovery" class="panel" hidden>
+      <h2>Discovery rules</h2>
+      <p>First match wins for new model IDs. Use * for any text and ? for one character. Existing models keep their settings.</p>
+      <section>
+        <div id="schedule"></div>
+        <div class="scroll"><table>
+          <thead><tr><th>Pattern</th><th>Enable</th><th>Input</th><th>Output</th><th>Access group</th><th>Order</th></tr></thead>
+          <tbody id="rules"></tbody>
+        </table></div>
+        <button id="addRule">Add rule</button>
+        <span id="ruleHint">Use Export on Models to keep a local copy.</span>
+      </section>
+    </div>
+    <div id="billing" class="panel" hidden>
+      <p>Live mode can debit real wallets. Manage credentials on the server, not here.</p>
+      <div id="billingFields"></div>
+    </div>
+    <div id="benefits" class="panel" hidden>
+      <p>Choose Open WebUI groups and set each tier’s allowances. Separate model patterns with commas.</p>
+      <div id="tiers"></div>
+    </div>
+    <footer id="settingsActions" hidden>
+      <button id="resetSettings">Discard settings changes</button>
+      <button id="configure">Review all settings</button>
+    </footer>
+    <div id="activity" class="panel" hidden>
+      <section>
+        <h2>Usage</h2><button id="refreshStats">Refresh</button>
+        <div class="grid" id="summary"></div>
+        <input id="txFilter" placeholder="Avatar, model or state" aria-label="Filter transactions">
+        <div class="scroll"><table>
+          <thead><tr><th>Created</th><th>Avatar</th><th>Model</th><th>State</th><th>Charged</th><th>Prompt tokens</th><th>Completion tokens</th></tr></thead>
+          <tbody id="transactions"></tbody>
+        </table></div>
+      </section>
+    </div>
     <dialog id="dialog">
       <h2>Review changes</h2>
       <pre id="diff"></pre>
