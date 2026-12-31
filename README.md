@@ -42,6 +42,45 @@ In off mode there is no wallet or SSO check. A zero/zero rate also bypasses wall
 
 ## 3. Bulk model manager
 
+### Optional same-origin Docker deployment (Open WebUI 0.14.3)
+
+For staging, build `docker build --build-arg BASE=your-pinned-webui-image -t tasia-webui:simulation .`
+using the same Open WebUI image as your existing installation. The overlay checks
+specific backend handlers at build time. Revalidate routing, authentication and
+dependency compatibility before updating Open WebUI. Keep the existing database,
+mounts, login configuration and secret key. Example **additional** environment:
+
+```yaml
+TASIA_ADMIN_ORIGIN: https://webui.example
+TASIA_CONNECTIONS: '{"MAIN":0,"SECONDARY":1}'
+TASIA_SIMULATION_ONLY: "1"
+TASIA_ALLOW_LIVE: "NO"
+TASIA_RESIDENT_ROLLOUT: "0"
+```
+
+Install the Function as above, explicitly save `mode=simulate`, and leave the
+wallet password unset until a verified TLS endpoint and SELECT-only account are
+available. The derived image already contains the drivers when the base ships
+psycopg; omit the Function requirements line in that case. The aliases reference
+existing enabled bearer connections by zero-based index. Recheck mappings after
+reordering connections. Use only HTTPS or a trusted Docker host bridge.
+
+Open `/api/v1/tasia/` in an authenticated administrator session on that origin.
+This route uses the backend administrator dependency, not the standalone server
+or a persistent admin token. It checks Origin on POST and serializes catalog
+saves with a PostgreSQL row lock. Do not edit Valves concurrently in another UI.
+
+In this staging configuration the Pipe rejects non-admin requests and existing
+native access remains unchanged. **This is not a billing perimeter.** The
+optional `TASIA_RESIDENT_ROLLOUT=1` guard affects all non-admin users, not just
+SSO users. It restricts WebUI chat dispatch and native OpenAI/Ollama generation
+handlers. Before any rollout, separately secure provider ingress, test every
+enabled integration with a resident account, restrict other proxies and tools,
+and verify background tasks. Keep live settlement off for money services that
+require a two-sided transfer or their own transaction journal.
+
+### Standalone workstation
+
 Run on your **admin workstation** with Python 3.11+ and Bash. Use a short-lived Open WebUI administrator bearer token with access to the Functions Valves endpoints. If your installation restricts API keys, use an authorized admin session token or edit models_json directly.
 
 ```bash

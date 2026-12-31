@@ -45,4 +45,13 @@ if __name__ == "__main__":
     w.reserve(uid, "next", "test", 6)
     assert w.finish(uid, "next", UNIT // 2) == 9
     assert w.finish(uid, "next") == 9
+    w.reserve(uid, "refund", "test", 6)
+    with ThreadPoolExecutor(5) as pool:
+        assert list(pool.map(lambda _: w.finish(uid, "refund"), range(5))) == [9] * 5
+    sim = Wallet(v.model_copy(update={"mode": "simulate"}))
+    assert sim.reserve(uid, "simulation", "test", 9) == 9
+    with w.session() as run:
+        assert w.balance(run, uid) == 9
+        assert run(f"SELECT COUNT(*), SUM(charged) FROM {w.log}").fetchone() == (3, 1)
+        assert run(f"SELECT state FROM {w.log} WHERE request_id=?", "refund").fetchone() == ("void",)
     print(v.engine, "OK")

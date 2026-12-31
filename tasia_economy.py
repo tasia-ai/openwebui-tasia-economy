@@ -77,6 +77,24 @@ def source(provider):
     return base, {"Authorization": "Bearer " + key} if key else {}
 
 
+async def connection(provider):
+    """Resolve only explicitly mapped, enabled Open WebUI bearer connections."""
+    mapping = os.getenv("TASIA_CONNECTIONS")
+    if not mapping:
+        return source(provider)
+    from open_webui.routers.openai import get_openai_runtime_config
+
+    idx = json.loads(mapping)[provider]
+    enabled, urls, keys, configs = await get_openai_runtime_config()
+    url = urls[idx].rstrip("/")
+    config = configs.get(str(idx), configs.get(urls[idx], {}))
+    if (not enabled or not config.get("enable", True)
+            or config.get("auth_type", "bearer") != "bearer"
+            or not url.startswith(("https://", "http://host.docker.internal:"))):
+        raise ValueError("Unsupported or disabled provider")
+    return url, {"Authorization": "Bearer " + keys[idx]} if keys[idx] else {}
+
+
 class Wallet:
     def __init__(self, v):
         self.v = v
@@ -141,7 +159,7 @@ class Wallet:
             db.close()
 
     def balance(self, run, uid):
-        lock = "" if self.demo else " FOR UPDATE"
+        lock = " FOR UPDATE" if self.v.mode == "live" and not self.demo else ""
         rows = run(
             f"SELECT {self.bal} FROM {self.table} WHERE {self.uid}=?{lock}", uid
         ).fetchall()
@@ -192,6 +210,8 @@ class Wallet:
             return balance
 
     def finish(self, uid, request, cost=None, prompt=0, completion=0):
+        if self.v.mode != "live" or os.getenv("TASIA_ALLOW_LIVE") != "YES":
+            raise ValueError("Live settlement locked")
         with self.session() as run:
             balance = self.balance(run, uid)
             row = run(
@@ -262,6 +282,13 @@ class Pipe:
         self, body: dict, __user__: dict, __event_emitter__=None, __task__=None
     ):
         v = self.valves.model_copy()
+        if os.getenv("TASIA_SIMULATION_ONLY") == "1":
+            if v.mode != "simulate" or not v.require_uuid_subject:
+                raise ValueError("Strict simulation required")
+            if __user__.get("role") != "admin":
+                if os.getenv("TASIA_RESIDENT_ROLLOUT") != "1":
+                    raise ValueError("Resident rollout is closed")
+                avatar(v, __user__)
         try:
             model = catalog(v.models_json)[body["model"].split(".", 1)[1]]
             if not model.enabled:
@@ -303,7 +330,7 @@ class Pipe:
             "max_tokens": output,
             "stream": False,
         }
-        base, headers = source(model.provider)
+        base, headers = await connection(model.provider)
         hold = (model.cost(v.prompt_limit, output) + UNIT - 1) // UNIT
         request = str(uuid.uuid4())
         balance = None

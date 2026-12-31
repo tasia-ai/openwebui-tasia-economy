@@ -45,6 +45,10 @@ with patch.dict(
         page.fill("#b", "3")
         page.click("#apply")
         page.click("#select")
+        page.select_option("#action", label="Set group")
+        page.fill("#a", "pilot")
+        page.click("#apply")
+        page.click("#select")
         page.select_option("#action", label="Enable")
         page.click("#apply")
         page.click("#preview")
@@ -52,6 +56,7 @@ with patch.dict(
         page.get_by_text("Saved.", exact=False).wait_for()
         assert state["mode"] == "simulate"
         assert state["models_json"].count('"enabled": true') == 2
+        assert state["models_json"].count('"group": "pilot"') == 2
         page.reload()
         page.get_by_text("Loaded 2 models").wait_for()
         page.fill("#query", "test-a")

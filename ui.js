@@ -16,16 +16,16 @@ const filtered = () =>
         r.enabled === ($("state").selectedIndex === 1)),
   );
 async function api(path, body = {}) {
-  const res = await fetch("/" + path, {
+  const res = await fetch("./" + path, {
     method: "POST",
-    headers: { "X-Manager": token, "Content-Type": "application/json" },
+    headers: { "X-Manager": token || "same-origin", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!res.ok)
     throw Error(
       res.status === 403
-        ? "Open the full URL printed by manager.py"
-        : (await res.json()).error,
+        ? "Administrator access required. Check your session or local manager URL."
+        : await res.json().then((e) => e.error || e.detail || "Request failed"),
     );
   return res.json();
 }

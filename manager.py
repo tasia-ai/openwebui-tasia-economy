@@ -29,10 +29,10 @@ def valves():
     return path, {"Authorization": "Bearer " + os.environ["OWUI_ADMIN_TOKEN"]}
 
 
-def discover(provider, rules):
+def discover(provider, rules, connection=None):
     if not re.fullmatch("[A-Z][A-Z0-9_]{0,31}", provider):
         raise ValueError()
-    base, headers = source(provider)
+    base, headers = connection or source(provider)
     rows = []
     for item in request(base + "/models", headers)["data"]:
         mid = item["id"]
