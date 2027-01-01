@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from open_webui.internal.db import get_async_db_context
 from open_webui.models.functions import Function, Functions
+from open_webui.models.models import Model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.models.groups import Groups
 import grid_client as grid
@@ -98,8 +99,31 @@ async def named_models(models):
     if not names:
         return models
     overrides={FID+"."+key:name for key,name in names.items()}
-    return [dict(m,name=overrides[m["id"]]) if m.get("pipe") and m.get("id") in overrides else m
-            for m in models]
+    result=[]
+    for model in models:
+        name=overrides.get(model.get("id"))
+        if name and model.get("pipe"):
+            model=dict(model,name=name)
+            if isinstance(model.get("info"),dict):
+                model["info"]=dict(model["info"],name=name)
+        result.append(model)
+    return result
+
+
+async def sync_model_names(db, previous, names):
+    """Keep published base overrides consistent with the pipe without touching presets."""
+    targets={}
+    for key in previous.keys() | names.keys():
+        provider,mid=key.split(".",1)
+        targets[FID+"."+key]=names.get(key) or f"Tasia · {mid} [{provider}]"
+    if not targets:
+        return
+    records=await db.scalars(select(Model).where(Model.id.in_(targets.keys()),
+                                                Model.base_model_id.is_(None)).with_for_update())
+    for record in records:
+        if record.name!=targets[record.id]:
+            record.name=targets[record.id]
+            record.updated_at=int(time.time())
 
 
 async def persist(db, v):
@@ -245,6 +269,7 @@ async def edit(action: str, request: Request, response: Response):
                 if list(catalog(raw).values())!=list(catalog(checked).values()):
                     v.models_json=checked
                 fn.meta={**meta,"previous_display_names":names,"display_names":updated}
+                await sync_model_names(db,names,updated)
                 v.previous_json = raw
                 await persist(db,v)
                 raw,names=v.models_json,updated

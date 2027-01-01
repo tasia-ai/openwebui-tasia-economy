@@ -73,6 +73,8 @@ marker="            stmt = stmt.filter(Model.base_model_id != None)"
 replace_once("models/models.py",marker,marker+
              "\n            if filter and 'tasia_ids' in filter:\n"
              "                stmt = stmt.filter(Model.id.in_(filter['tasia_ids']))")
+replace_once("functions.py","    return pipe_models\n",
+             "    from tasia_admin import named_models\n    return await named_models(pipe_models)\n")
 marker="    try:\n        return JSONResponse({'data': models})"
 replace_once("main.py",marker,"    from tasia_guard import visible_models\n"
              "    from tasia_admin import named_models\n"

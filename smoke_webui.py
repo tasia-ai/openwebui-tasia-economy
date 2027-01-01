@@ -51,12 +51,24 @@ with TestClient(app,base_url=origin,headers=headers) as client:
     assert ok(post("restore",before=raw))["raw"]=="[]"
     row.update(id="qwen3-7-plus",enabled=True)
     original=ok(post("save",before="[]",rows=[row]))["raw"]
+    import sqlite3
+    from contextlib import closing
+    fixture_id="tasia_economy.MAIN.qwen3-7-plus"
+    with closing(sqlite3.connect("data/webui.db")) as db, db:
+        db.execute("INSERT INTO model(id,user_id,name,params,meta,is_active,created_at,updated_at) VALUES (?,?,?,'{}','{}',1,1,1)",
+                   (fixture_id,ok(client.get("/api/v1/auths/"))["id"],"Old name"))
+    def published():
+        with closing(sqlite3.connect("data/webui.db")) as db:
+            return db.execute("SELECT name FROM model WHERE id=?",(fixture_id,)).fetchone()[0]
     named=ok(post("save",before=original,rows=[row|{"display_name":"Tasia Local"}]))["raw"]
+    assert published()=="Tasia Local"
     assert "Tasia Local" in named and ok(post("load"))["raw"]==named
     assert ok(client.get("/api/v1/functions/id/tasia_economy/valves"))["models_json"]==original
     assert post("save",before=original,rows=[row]).status_code==409
     assert ok(post("restore",before=named))["raw"]==original
+    assert published()=="Tasia · qwen3-7-plus [MAIN]"
     assert ok(post("restore",before=original))["raw"]==named
+    assert published()=="Tasia Local"
     print("OK display names, unchanged billing catalog, stale name rejection and restore")
     print("OK Function install, activation, saved prices, stale edit, restore, live lock")
     identity.update(email="resident@example.test",role="user")
@@ -108,7 +120,7 @@ with TestClient(app,base_url=origin,headers=headers) as client:
         with patch.object(main,"get_all_models",return_value=[entry("native"),entry(managed)]), \
              patch("tasia_guard.managed_ids",return_value={managed}):
             for path in ("/api/models","/api/v1/models"):
-                assert [(m["id"],m["name"]) for m in ok(client.get(path))["data"]]==[(managed,"Tasia Local")]
+                assert [(m["id"],m["name"],m["info"]["name"]) for m in ok(client.get(path))["data"]]==[(managed,"Tasia Local","Tasia Local")]
             assert ok(client.get("/api/v1/models/list"))["total"]==0
             assert client.get("/api/v1/models/model?id=native").status_code==404
             assert ok(client.get("/openai/models"))["data"]==[]
