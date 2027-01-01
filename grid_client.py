@@ -399,14 +399,23 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
         label = "simulate (estimated tokens and cost)" if estimated and not live else v.mode
         if plan:
             label = "Live · daily free chat" if reservation["free_chat"] else "Live · metered text"
-        text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "
-                f"cost {amount(v.currency,format(receipt['micros']/UNIT,'.6f'))} · "
-                f"debited {amount(v.currency,receipt['charged'])} · balance {amount(v.currency,receipt['balance'])}")
         if preview:
             text = (f"Free preview · {remaining}/{preview} requests left today (UTC) · "
                     f"{p+c} {'estimated' if estimated else 'reported'} tokens · no charge")
-        elif receipt["balance"] <= v.low_balance:
-            text += " · Low balance"
+        else:
+            from tasia_units import wallet_balance
+            balance=await asyncio.to_thread(wallet_balance,v.currency,receipt["balance"])
+            text=f"{label} · {p} in / {c} out"
+            if receipt.get("free"):
+                text+=f" · {receipt['free']} free tokens"
+            if plan and reservation["free_chat"] and not receipt["micros"] and not receipt["charged"]:
+                text+=" · No charge"
+            else:
+                text+=(f" · cost {amount(v.currency,format(receipt['micros']/UNIT,'.6f'))}"
+                       f" · debited {amount(v.currency,receipt['charged'])}")
+            text+=f" · Balance: {balance}"
+            if receipt["balance"] <= v.low_balance:
+                text += " · Low balance"
         try:
             await emitter({"type":"status","data":{"description":text,"done":True}})
         except Exception:

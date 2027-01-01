@@ -92,10 +92,16 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         for used in (19,20):
             response=httpx.Response(200,request=httpx.Request("POST","https://fixture.invalid"),
                                     json={"choices":[{"message":{"content":"ok"}}]})
-            replies=[status|dict(completed_today=used),dict(chat_plan=grid.CHAT_PLAN,free_chat=used<20),dict(state="paid")]
+            replies=[status|dict(completed_today=used),dict(chat_plan=grid.CHAT_PLAN,free_chat=used<20),
+                     dict(state="paid",balance=7095121,charged=int(used==20),micros=1000000 if used==20 else 0)]
             with patch.object(grid,"tariff_tokens",side_effect=[3,1]),patch.object(grid,"gateway",side_effect=replies) as wallet, \
                  patch.object(httpx.AsyncClient,"post",return_value=response):
-                self.assertEqual(await grid.run_grid(*self.args),"ok")
+                emit=AsyncMock()
+                self.assertEqual(await grid.run_grid(*self.args[:8],emit,*self.args[9:]),"ok")
+                text=emit.await_args.args[0]["data"]["description"]
+                self.assertIn("👑 7.095121 Agi (7,095,121 Doritos)",text)
+                self.assertNotIn("free 0",text)
+                self.assertIn("No charge" if used<20 else "debited 1 Doritos",text)
                 self.assertEqual(wallet.await_args_list[1].kwargs["consent"],used==20)
                 self.assertEqual(wallet.await_args_list[2].kwargs["completion_tokens"],1)
 

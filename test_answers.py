@@ -46,7 +46,7 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         self.gateway.assert_awaited_once_with(self.v,"overview",avatar=self.uid)
         reply=await self.ask("What's my balance?")
         self.assertNotIn("87,654",reply)
-        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: 87,654 Doritos (8.7654 Sheepies)")
+        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: 🐑 8.7654 Sheepies (87,654 Doritos)")
         self.assertEqual(answers.question("How many Doritos do I have?"),"balance")
         self.assertEqual(self.gateway.await_count,2)
         self.module.pipe.assert_not_called()

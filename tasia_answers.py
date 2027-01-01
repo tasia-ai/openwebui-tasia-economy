@@ -128,9 +128,7 @@ async def answer(kind,v,user,model_id,metadata):
             snapshot=await grid.gateway(v,"overview",avatar=uid)
             if kind=="balance":
                 balance=int(snapshot["balance"])
-                alt=units.equivalent(balance,units.catalog()) if grid.currency_label(v.currency)=="Doritos" else ""
-                await notify(metadata,"Available I-Grid balance: "+grid.amount(v.currency,format(balance,","))+
-                             (f" ({alt})" if alt else ""))
+                await notify(metadata,"Available I-Grid balance: "+units.wallet_balance(v.currency,balance))
                 return f"Your balance is shown privately, not saved in this chat. {WALLET}"
             if not grid.chat_plan(v) or snapshot.get("chat_plan")!=grid.chat_plan(v):
                 return f"Check your current allowance in {WALLET}."

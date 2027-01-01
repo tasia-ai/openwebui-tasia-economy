@@ -72,6 +72,19 @@ def equivalent(amount,units):
     return display(amount,unit) if unit else ""
 
 
+def wallet_balance(currency,balance):
+    base=grid.amount(currency,format(balance,","))
+    if grid.currency_label(currency)=="Doritos" and balance>0:
+        try:
+            for unit in reversed(catalog()[1:]):
+                if balance>=unit["value"]:
+                    return f"{unit['symbol']} {display(balance,unit)} ({base})"
+        except (sqlite3.Error,OSError,ValueError):
+            # A display preference must not interrupt a settled reply.
+            pass
+    return base
+
+
 def conversion(text):
     if text in ("currency units","currency denominations","list currency units","list denominations",
                 "what are the currency units","what are the denominations","what is the currency"):
