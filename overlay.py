@@ -50,6 +50,11 @@ replace_once("utils/tools.py",marker,
              marker+"\n                if tool_id == 'comfyui_ace_step_music_gen' and function_name == 'generate_song':\n"
              "                    from tasia_media import song_tool\n"
              "                    tool_function = song_tool(tool_function, user, extra_params.get('__metadata__'))")
+marker = "                        function_name, tool_server_data, tool_server_connection, server_id, metadata\n                    )"
+replace_once("utils/tools.py",marker,marker+
+             "\n                    from tasia_media import proxy_tool\n"
+             "                    tool_function = proxy_tool(tool_function, user, request, metadata, server_id,\n"
+             "                                               function_name, tool_server_data, tool_server_connection)")
 replace_once("utils/middleware.py","            result = await function(**params)\n",
              "            from tasia_media import tool_call as media_call\n"
              "            media_token = media_call.set(str(tool_call.get('call_id') or ''))\n"

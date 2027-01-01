@@ -270,6 +270,34 @@ separately. No framing or hidden reasoning. Reserve exact input plus maximum
 output. Out-of-bounds replies are rejected and refunded. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
+## Tasia Proxy OpenAPI tools
+
+Use the existing Open WebUI external OpenAPI connection to Tasia Proxy
+(`mcp_server.py`). Set these WebUI environment variables and recreate WebUI:
+
+- `TASIA_PROXY_SERVER`: the connection's stable `info.id`, without `server:`.
+- `TASIA_PROXY_ORIGIN`: exact trusted server origin, no `/openapi.json`.
+- `TASIA_PROXY_FILES`: HTTPS public file base including `/files`.
+
+Credentials stay in the WebUI connection. Keep the generation endpoint on a
+trusted network or use HTTPS. The overlay matches the configured server,
+origin, POST route and operation ID, not arbitrary tools with similar names.
+It wraps `generate_image`, `edit_image` and `generate_music` once at the
+external callable. `system_status` and mask previews are not billable.
+Public file links can be viewed by anyone with the URL. Do not send sensitive
+content. A changed output format or unexpected file host requires review.
+
+In a managed text chat, start a user message with `!image ` and a prompt or
+`!song ` and an instrumental description. These explicit commands use WebUI's
+tool access checks and skip the text provider. They do not consume a free
+chat. The commands do not require native WebUI image generation or automatic
+LLM tool selection. Editing remains a tool operation. Calls made directly to
+the proxy outside WebUI or through separate MCP connections are not covered;
+restrict those paths before opening paid access.
+
+Check `system_status` through the same connection. The music backend can be
+lazy-loaded; a successful health check alone does not verify inference.
+
 ## Live media tool billing
 
 Set `TASIA_MEDIA_RATE` in WebUI and `media_rate` (integer) on the grid to

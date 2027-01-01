@@ -3,6 +3,7 @@ import asyncio
 import copy
 import inspect
 import logging
+import os
 import re
 import time
 import uuid
@@ -17,6 +18,86 @@ from grid_client import usage_db, record_media, MEDIA_TOKENS
 from tasia_economy import avatar
 
 tool_call = ContextVar("tasia_media_call",default=None)
+PROXY_TOOLS = {
+    "generate_image": ("image","/v1/images/generations"),
+    "edit_image": ("image","/v1/images/edits"),
+    "generate_music": ("song","/v1/music/generations"),
+}
+
+
+def proxy_output(value,operation):
+    """Only accept Tasia proxy's structured success link, never chat text or mask previews."""
+    data = value[0] if isinstance(value,tuple) and len(value)==2 else value
+    if not isinstance(data,list) or len(data)!=1 or not isinstance(data[0],dict) or data[0].get("type")!="text":
+        return None
+    text=data[0].get("text")
+    if not isinstance(text,str) or len(text)>8192 or "MASK PREVIEW" in text:
+        return None
+    base=os.getenv("TASIA_PROXY_FILES","").rstrip("/")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::\d+)?/files",base):
+        return None
+    if operation=="generate_music":
+        match=re.fullmatch(r"Song generated successfully \([0-9]+s\)\.\s+Audio link for the user: ("+
+                           re.escape(base)+r"/song_\d+_[0-9a-f]{8}\.mp3)",text.strip())
+    else:
+        match=re.search(r"Show it to the user as markdown: !\[image\]\(("+
+                        re.escape(base)+r"/img_\d+_[A-Za-z0-9_-]+\.png)\)$",text.strip())
+    return match.group(1) if match else None
+
+
+def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
+    target=os.getenv("TASIA_PROXY_SERVER")
+    if not target or str(server_id)!=target or operation not in PROXY_TOOLS:
+        return fn
+    kind,path=PROXY_TOOLS[operation]
+    @wraps(fn)
+    async def tracked(**params):
+        origin=os.getenv("TASIA_PROXY_ORIGIN","").rstrip("/")
+        urls={origin,origin+"/openapi.json"}
+        spec=server.get("openapi",{}).get("paths",{})
+        routes=[(p,method) for p,methods in spec.items() for method,op in methods.items()
+                if isinstance(op,dict) and op.get("operationId")==operation]
+        if (not origin or connection.get("type")!="openapi" or not connection.get("config",{}).get("enable")
+                or connection.get("url","").rstrip("/") not in urls or server.get("url","").rstrip("/") not in urls
+                or routes!=[(path,"post")]):
+            raise ValueError("Media server configuration changed")
+        who=await actor(user)
+        if operation=="edit_image" and params.get("preview_mask") is True:
+            return await fn(**params)
+        hold=await who.reserve(kind,1,metadata,request) if isinstance(who,Billing) else None
+        value=await generate(hold,lambda:fn(**params),lambda r:int(bool(proxy_output(r,operation))))
+        output=proxy_output(value,operation)
+        if not hold and output:
+            await observe(who,kind,"Tasia Proxy",output)
+        return value
+    tracked.tasia_proxy_operation=operation
+    return tracked
+
+
+async def proxy_command(module,user,request,metadata,body,operation,prompt):
+    """Explicit user commands only. Resolve the real OpenAPI tool through WebUI ACLs."""
+    from open_webui.utils.tools import get_tools
+    from tasia_economy import catalog
+    v=module.valves
+    identity=user.model_dump()
+    if (v.engine!="grid" or v.mode not in ("simulate","live") or not v.require_uuid_subject
+            or os.getenv("TASIA_RESIDENT_ROLLOUT")!="1" or identity.get("role") not in ("admin","user")):
+        raise ValueError("Resident media unavailable")
+    avatar(v,identity)
+    _,benefit,groups=await grid.membership(v,identity)
+    model=catalog(v.models_json)[body["model"].split(".",1)[1]]
+    if not grid.allowed(model,benefit,groups) or not 1<=len(prompt)<=2000:
+        raise ValueError("Check model access and use a description of 1–2,000 characters.")
+    tools=await get_tools(request,["server:"+os.environ["TASIA_PROXY_SERVER"]],user,{"__metadata__":metadata})
+    fn=tools.get(operation,{}).get("callable")
+    if getattr(fn,"tasia_proxy_operation",None)!=operation:
+        raise ValueError("Tasia Proxy tool is unavailable or access was denied.")
+    params={"description":prompt,"instrumental":True} if operation=="generate_music" else {"prompt":prompt}
+    value=await fn(**params)
+    url=proxy_output(value,operation)
+    if not url:
+        raise ValueError("Media generation did not return a valid result. No charge.")
+    return f"[Listen to song]({url})" if operation=="generate_music" else f"![image]({url})"
 
 
 @dataclass
@@ -312,6 +393,19 @@ async def reconcile(request,v=None):
 
 
 def media_pipe(module,pipe_id,user,metadata=None,request=None):
+    if pipe_id=="tasia_economy" and os.getenv("TASIA_PROXY_SERVER"):
+        @wraps(module.pipe)
+        async def managed(*args,**kwargs):
+            body=kwargs.get("body") or {}
+            last=(body.get("messages") or [{}])[-1]
+            text=last.get("content")
+            if (not (metadata or {}).get("task") and last.get("role")=="user" and isinstance(text,str)):
+                match=re.fullmatch(r"!(image|song)\s+(.+)",text.strip(),re.DOTALL|re.I)
+                if match:
+                    op="generate_music" if match[1].lower()=="song" else "generate_image"
+                    return await proxy_command(module,user,request,metadata,body,op,match[2].strip())
+            return await module.pipe(*args,**kwargs)
+        return managed
     if pipe_id=="tasia_music" and hasattr(module,"_request"):
         # Never change the shared Function instance: concurrent users must remain isolated.
         @wraps(module.pipe)

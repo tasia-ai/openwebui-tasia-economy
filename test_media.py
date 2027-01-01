@@ -57,6 +57,44 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         await wrapped("🎵 Song 'test' generated successfully!\n\n**Download:** [test](file)")
         self.assertEqual(grid.usage_report()["media"],[dict(kind="song",items=1,tokens=150000)])
 
+    def proxy(self,op,fn):
+        base="http://fixture.invalid:5300"
+        self.enterContext(patch.dict(os.environ,TASIA_PROXY_SERVER="fixture",TASIA_PROXY_ORIGIN=base,
+                                     TASIA_PROXY_FILES="https://media.invalid/files"))
+        path=media.PROXY_TOOLS[op][1]
+        server=dict(url=base+"/openapi.json",openapi={"paths":{path:{"post":{"operationId":op}}}})
+        conn=dict(url=server["url"],type="openapi",config=dict(enable=True))
+        return media.proxy_tool(fn,{},None,{"message_id":"fixture"},"fixture",op,server,conn)
+
+    async def test_external_proxy_links_and_failures(self):
+        for op,content in [
+                ("generate_image","Image generated successfully (768x768). Show it to the user as markdown: ![image](https://media.invalid/files/img_123_1234abcd.png)"),
+                ("edit_image","Image edited successfully - edit. Show it to the user as markdown: ![image](https://media.invalid/files/img_124_9982.png)"),
+                ("generate_music","Song generated successfully (30s). Audio link for the user: https://media.invalid/files/song_125_1234abcd.mp3")]:
+            value=([dict(type="text",text=content)],{})
+            fn=self.proxy(op,AsyncMock(return_value=value))
+            for _ in range(2):
+                self.assertEqual(await fn(),value)
+            self.assertIsNone(media.proxy_output(([dict(type="text",text=content.replace("media.invalid","other.invalid"))],{}),op))
+        self.assertEqual(sum(r["tokens"] for r in grid.usage_report()["media"]),450000)
+        self.assertIsNone(media.proxy_output(({"error":"offline"},None),"generate_music"))
+
+    async def test_proxy_live_settle_and_refund(self):
+        self.live()
+        content="Song generated successfully (30s). Audio link for the user: https://media.invalid/files/song_125_1234abcd.mp3"
+        fn=self.proxy("generate_music",AsyncMock(side_effect=[([dict(type="text",text=content)],{}),({"error":"offline"},None)]))
+        with patch.object(grid,"gateway",side_effect=[dict(media_tokens=150000),dict(state="paid"),
+                dict(media_tokens=150000),dict(state="void")]) as gw:
+            for call in ("first","second"):
+                token=media.tool_call.set(call)
+                try:
+                    await fn(description="fixture")
+                finally:
+                    media.tool_call.reset(token)
+            self.assertEqual([x.args[1] for x in gw.await_args_list],["reserve","finish","reserve","refund"])
+            self.assertNotEqual(gw.await_args_list[0].kwargs["request_id"],gw.await_args_list[2].kwargs["request_id"])
+            self.assertEqual(gw.await_args_list[1].kwargs["completion_tokens"],150000)
+
     def live(self):
         self.enterContext(patch.dict(os.environ,TASIA_MEDIA_RATE="750",TASIA_ALLOW_LIVE="YES",
                                      TASIA_SIMULATION_ONLY="0",TASIA_RESIDENT_ROLLOUT="1"))
