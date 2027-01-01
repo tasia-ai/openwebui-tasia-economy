@@ -75,7 +75,8 @@ replace_once("models/models.py",marker,marker+
              "                stmt = stmt.filter(Model.id.in_(filter['tasia_ids']))")
 marker="    try:\n        return JSONResponse({'data': models})"
 replace_once("main.py",marker,"    from tasia_guard import visible_models\n"
-             "    models = await visible_models(models, user)\n"+marker)
+             "    from tasia_admin import named_models\n"
+             "    models = await named_models(await visible_models(models, user))\n"+marker)
 marker="    return {\n        **({'onboarding': True} if onboarding else {}),"
 replace_once("main.py",marker,
              "    from tasia_guard import restricted, managed_ids\n"

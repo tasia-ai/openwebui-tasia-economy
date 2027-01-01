@@ -49,6 +49,15 @@ with TestClient(app,base_url=origin,headers=headers) as client:
     assert "1.75" in ok(post("load"))["raw"]
     assert post("save",before="[]",rows=[]).status_code==409
     assert ok(post("restore",before=raw))["raw"]=="[]"
+    row.update(id="qwen3-7-plus",enabled=True)
+    original=ok(post("save",before="[]",rows=[row]))["raw"]
+    named=ok(post("save",before=original,rows=[row|{"display_name":"Tasia Local"}]))["raw"]
+    assert "Tasia Local" in named and ok(post("load"))["raw"]==named
+    assert ok(client.get("/api/v1/functions/id/tasia_economy/valves"))["models_json"]==original
+    assert post("save",before=original,rows=[row]).status_code==409
+    assert ok(post("restore",before=named))["raw"]==original
+    assert ok(post("restore",before=original))["raw"]==named
+    print("OK display names, unchanged billing catalog, stale name rejection and restore")
     print("OK Function install, activation, saved prices, stale edit, restore, live lock")
     identity.update(email="resident@example.test",role="user")
     ok(client.post("/api/v1/auths/add",json=identity))
@@ -99,7 +108,7 @@ with TestClient(app,base_url=origin,headers=headers) as client:
         with patch.object(main,"get_all_models",return_value=[entry("native"),entry(managed)]), \
              patch("tasia_guard.managed_ids",return_value={managed}):
             for path in ("/api/models","/api/v1/models"):
-                assert [m["id"] for m in ok(client.get(path))["data"]]==[managed]
+                assert [(m["id"],m["name"]) for m in ok(client.get(path))["data"]]==[(managed,"Tasia Local")]
             assert ok(client.get("/api/v1/models/list"))["total"]==0
             assert client.get("/api/v1/models/model?id=native").status_code==404
             assert ok(client.get("/openai/models"))["data"]==[]

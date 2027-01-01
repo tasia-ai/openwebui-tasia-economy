@@ -80,6 +80,11 @@ def integrated_test(page, base):
     page.route(base + "**", handle)
     page.goto(base)
     page.get_by_text("Loaded 2 models").wait_for()
+    page.locator("#rows .displayName").first.fill("Tasia Local")
+    page.locator("#rows .displayName").first.blur()
+    page.fill("#query","tasia local")
+    assert page.locator("#rows tr").count()==1
+    page.fill("#query","")
     page.select_option("#groupFilter", label="Pilot")
     page.click("#selectAll")
     page.select_option("#action", label="Change %")
@@ -87,6 +92,7 @@ def integrated_test(page, base):
     page.click("#apply")
     page.click("#preview")
     assert page.inner_text("#diff").count("0.75/1.5") == 2
+    assert "Tasia Local" in page.inner_text("#diff")
     page.click("#save")
     page.get_by_text("Saved.", exact=False).wait_for()
     page.click("[data-panel=discovery]")

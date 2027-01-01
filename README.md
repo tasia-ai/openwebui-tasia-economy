@@ -115,6 +115,7 @@ Open the full local URL printed by the command, including the fragment. Keep it 
 - Filter by provider, model or status. **Select filtered** adds all matches to the selection, including across searches. Clear selection before starting a different batch.
 - Enable, disable, remove, set both rates, make free, adjust by percentage or assign one Open WebUI group UUID. A blank group permits all users with access. Group restrictions apply at request time.
 - **Export** backs up the draft and discovery rules. **Import** restores them. **Undo** restores the previous table. **Preview changes → Save to Open WebUI** updates the Pipe catalog. Refresh Open WebUI. Disable is also enforced on each new request.
+- In the integrated administrator table, edit **Display name** beside the model ID. Search by name, ID or provider. Clear the name to restore the default. After saving, refresh WebUI to see the new name in the picker and wallet. Names are stored separately from billing policy, so a rename alone does not reset consent or change routing.
 - Saving uses GET `/api/v1/functions/id/tasia_economy/valves` followed by POST to that path plus `/update`. Avoid simultaneous edits. The editor checks the previous catalog before saving, but the API offers no atomic version check.
 - Discovery rules use shell globs on the model ID, first match wins. They run when you click Discover and are stored with exported JSON. Existing models keep their prices. No scheduled synchronization or changes to unrelated Open WebUI models.
 

@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const integrated = location.pathname.endsWith("/api/v1/tasia/");
 $("portalLink").hidden = !integrated;
+$("displayHeading").hidden = !integrated;
+$("sort").querySelector('[value="display_name"]').hidden = !integrated;
 const token = integrated ? "same-origin" : location.hash.slice(1);
 let settings, groups = [], providers = [], pendingSave;
 let rows = [],
@@ -14,7 +16,7 @@ const checkpoint = () => historyRows.push(structuredClone(rows));
 const filtered = () =>
   rows.filter(
     (r) =>
-      key(r).toLowerCase().includes($("query").value.toLowerCase()) &&
+      `${key(r)} ${r.display_name || ""}`.toLowerCase().includes($("query").value.toLowerCase()) &&
       (!$("aliasFilter").value || r.provider === $("aliasFilter").value) &&
       (!$("groupFilter").selectedIndex || r.group === $("groupFilter").value) &&
       (!$("priceFilter").selectedIndex ||
@@ -49,12 +51,14 @@ function normalize(list) {
       !/^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,180}$/.test(r.id) ||
       seen.has(key(r)) ||
       typeof r.enabled !== "boolean" ||
+      (r.display_name != null && (typeof r.display_name !== "string" || r.display_name.length > 100)) ||
       (r.group != null && (typeof r.group !== "string" || r.group.length > 80))
     )
       throw Error("Invalid or duplicate model");
     seen.add(key(r));
     return {
       id: r.id,
+      ...(integrated ? {display_name: (r.display_name || "").trim()} : {}),
       provider: r.provider,
       enabled: r.enabled,
       input: rate(r.input),
@@ -111,6 +115,7 @@ function render() {
     for (const field of [
       "select",
       "id",
+      ...(integrated ? ["display_name"] : []),
       "provider",
       "enabled",
       "input",
@@ -124,6 +129,13 @@ function render() {
       }
       const el = field === "group" ? groupField(r.group) : document.createElement("input");
       el.setAttribute("aria-label", field + " " + id);
+      if (field === "display_name") {
+        el.className = "displayName";
+        el.maxLength = 100;
+        el.setAttribute("aria-label", "Display name " + id);
+        el.placeholder = `Tasia · ${r.id} [${r.provider}]`;
+        el.title = "Clear to restore the default name. Model ID and billing stay unchanged.";
+      }
       if (["select", "enabled"].includes(field)) {
         el.type = "checkbox";
         el.checked = field === "select" ? selected.has(id) : r.enabled;
@@ -138,7 +150,7 @@ function render() {
           const value =
             field === "enabled"
               ? el.checked
-              : field === "group"
+              : field === "group" || field === "display_name"
                 ? el.value.trim()
                 : rate(el.value);
           checkpoint();
@@ -347,6 +359,7 @@ bind("preview", () => {
       r.enabled ? "ON" : "OFF",
       r.input + "/" + r.output,
       r.group || "all groups",
+      ...(integrated ? [r.display_name ? `Name: ${r.display_name}` : "Default name"] : []),
     ].join(" · ");
   for (const r of rows) {
     const old = previous.get(key(r));

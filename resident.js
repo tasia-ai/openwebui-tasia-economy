@@ -104,7 +104,7 @@ function render(data) {
   write("day", data.unlimited ? "Unlimited" : whole(data.daily_remaining).toLocaleString());
   write("month", data.unlimited ? "Unlimited" : whole(data.monthly_remaining).toLocaleString());
   populate("models", data.models, "No models available.", (model) => [
-    text(model.provider), text(model.id), rate(model.input), rate(model.output),
+    text(model.provider), model.display_name ? `${text(model.display_name)} (${text(model.id)})` : text(model.id), rate(model.input), rate(model.output),
   ]);
   populate("history", data.transactions, "No recent transactions.", (tx) => [
     new Date(whole(tx.created) * 1000).toLocaleString(),

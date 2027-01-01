@@ -101,6 +101,8 @@ th {
 td input {
   width: 100px;
 }
+#rows .displayName { width: 15rem; }
+#rows td:nth-child(2) { overflow-wrap: anywhere; min-width: 10rem; }
 input[type="checkbox"] {
   width: 18px;
   height: 18px;
