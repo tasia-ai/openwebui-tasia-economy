@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import httpx
+import tasia_context as context
 import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -237,6 +238,23 @@ def tariff_tokens(parts, maximum):
     return count
 
 
+def prompt_window(messages, maximum):
+    """Measure only the final request. Never edit stored history."""
+    try:
+        count=tariff_tokens([m["content"] for m in messages],maximum)
+        # Leave space for chat templates on unusually long chains of short turns.
+        if len(messages)<=128 or count+8*len(messages)<=maximum:
+            return messages,count,False
+    except ValueError as exc:
+        if str(exc)!="Text limit exceeded":
+            raise
+
+    import tiktoken
+    kept=context.compact(messages,maximum,tiktoken.get_encoding("cl100k_base"))
+    count=tariff_tokens([m["content"] for m in kept],maximum)
+    return kept,count,True
+
+
 def cap(*values):
     return min((v for v in values if v), default=0)
 
@@ -402,25 +420,31 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
     tariff = None
     delta=(metadata or {}).get("_tasia_delta")
     extended=False
+    windowed=False
     if live:
-        consent = policy == revision(v,tier)
+        current=revision(v,tier)
+        long_context=policy==current+context.LONG_POLICY
+        consent = policy==current or long_context
         if plan:
-            pmax = await asyncio.to_thread(tariff_tokens,[m["content"] for m in data["messages"]],pmax)
-            tariff = (pmax,cmax)
             status = await gateway(v,"overview",avatar=uid)
             if status.get("chat_plan")!=plan:
                 raise ValueError("Billing plan unavailable. No charge.")
-            if status["completed_today"]<FREE_CHATS:
+            free_slot=status["completed_today"]<FREE_CHATS
+            if free_slot:
                 if status["completed_today"]+status["pending_today"]>=FREE_CHATS:
                     raise ValueError("Your last free chat is still in progress. Try again shortly.")
                 consent = False
                 free_max=int(os.getenv("TASIA_FREE_STREAM_LIMIT","0"))
                 if callable(delta) and not metadata.get("_tasia_limit") and cmax==v.output_limit and cmax<free_max<=100000:
                     cmax=free_max
-                    tariff=(pmax,cmax)
                     data={**data,"max_tokens":cmax}
                     extended=True
-            elif not consent and quote(pmax,cmax,max(0,benefit.daily_tokens-status["d"]),
+            pmax=context.input_limit(model.key,pmax,cmax,free_slot or long_context)
+            messages,pmax,windowed=await asyncio.to_thread(prompt_window,data["messages"],pmax)
+            data={**data,"messages":messages}
+            tariff=(pmax,cmax)
+            extended=extended or (free_slot and pmax>v.prompt_limit)
+            if not free_slot and not consent and quote(pmax,cmax,max(0,benefit.daily_tokens-status["d"]),
                     max(0,benefit.monthly_tokens-status["m"]),*rates,discount)[2]:
                 raise ValueError("20 free chats used. Review rates and opt in at /api/v1/tasia-wallet/ or wait until 00:00 UTC.")
         reservation = await gateway(v, "reserve", **ref, model=model.key, treasury=v.treasury,
@@ -522,6 +546,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
             from tasia_units import wallet_balance
             balance=await asyncio.to_thread(wallet_balance,v.currency,receipt["balance"])
             text=f"{label} · {p} in / {c} out"
+            if windowed:
+                text+=" · Earlier context compacted"
             if clipped:
                 text+=" · Output limit reached — ask to continue"
             if receipt.get("free"):

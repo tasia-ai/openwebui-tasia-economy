@@ -12,7 +12,7 @@ def main():
     hostile = "<img src=x onerror=alert(1)>"
     data = dict(
         mode="live", currency="Doritos", denominations=DEFAULTS, balance=125000, low_balance=150000,free_chats=20,chats_remaining=1,
-        media_micros=112500000,media_consent=False,
+        media_micros=112500000,media_consent=False,long_context_limit=20480,default_context_limit=16384,long_context=False,
         daily_remaining=50, monthly_remaining=130, unlimited=False,
         discount=10, member=hostile, consent=False, daily_limit=0,
         monthly_limit=100, revision="v1",
@@ -77,7 +77,10 @@ def main():
             assert not saves
         loc("#daily").fill("20")
         loc("#monthly").fill("0")
+        expect(loc("#longContext")).to_be_disabled()
         loc("#consent").check()
+        expect(loc("#longContext")).not_to_be_checked()
+        loc("#longContext").check()
         expect(loc("#mediaTerms")).to_contain_text("112.50 Doritos")
         expect(loc("#mediaTerms")).to_contain_text("1.125 Bags")
         expect(loc("#mediaConsent")).not_to_be_checked()
@@ -87,8 +90,9 @@ def main():
         expect(loc("#equivalent")).to_be_empty()
         expect(loc("#day")).to_have_text("Unlimited")
         expect(loc("#history")).to_contain_text("No recent")
-        assert saves == [dict(consent=True,media_consent=True, daily_limit=20, monthly_limit=0, revision="v1")]
+        assert saves == [dict(consent=True,media_consent=True,long_context=True, daily_limit=20, monthly_limit=0, revision="v1")]
         loc("#consent").uncheck()
+        expect(loc("#longContext")).not_to_be_checked()
         loc("#save").click()
         expect(loc("#status")).to_contain_text("Could not confirm")
         assert saves[-1]["revision"] == "v2" and not saves[-1]["consent"]

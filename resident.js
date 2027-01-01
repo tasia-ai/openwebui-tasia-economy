@@ -114,6 +114,14 @@ function render(data) {
     money.format(whole(tx.micros) / 1_000_000), whole(tx.charged).toLocaleString(),
   ]);
   byId("consent").checked = data.consent;
+  byId("longControls").hidden = !data.long_context_limit;
+  byId("longContext").checked = data.long_context === true;
+  byId("longContext").disabled = !data.consent;
+  byId("consent").onchange = () => {
+    byId("longContext").disabled = !byId("consent").checked;
+    if (!byId("consent").checked) byId("longContext").checked = false;
+  };
+  if (data.long_context_limit) write("longTerms",`Allow longer paid chat history: up to ${whole(data.default_context_limit).toLocaleString()} input tokens, or ${whole(data.long_context_limit).toLocaleString()} for local Tasia. Longer history can increase charges. Free chats already include this context.`);
   byId("mediaControls").hidden = !(data.mode === "live" && data.media_micros > 0);
   byId("mediaConsent").checked = data.media_consent === true;
   if (!byId("mediaControls").hidden) {
@@ -166,6 +174,7 @@ byId("preferences").addEventListener("submit", (event) => {
   if (busy || !revision) return;
   update({
     consent: byId("consent").checked,
+    ...(!byId("longControls").hidden ? {long_context:byId("longContext").checked} : {}),
     ...(!byId("mediaControls").hidden ? {media_consent:byId("mediaConsent").checked} : {}),
     daily_limit: whole(Number(byId("daily").value)),
     monthly_limit: whole(Number(byId("monthly").value)),

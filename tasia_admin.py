@@ -17,6 +17,7 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.models.groups import Groups
 import grid_client as grid
 import tasia_units as units
+import tasia_context as context
 from manager import discover
 from tasia_economy import catalog, connection, Pipe, Policy, Wallet, avatar
 
@@ -152,7 +153,8 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         if not all(type(x) is int and 0<=x<=2147483647 for x in (daily,monthly)):
             raise HTTPException(400,"Invalid spending limit")
         optin = revision if grid.media_rate(v) and data.get("media_consent") is True else ""
-        await asyncio.to_thread(grid.preferences,uid,(revision if data["consent"] else "",daily,monthly,optin))
+        text_policy=revision+(context.LONG_POLICY if data.get("long_context") is True else "")
+        await asyncio.to_thread(grid.preferences,uid,(text_policy if data["consent"] else "",daily,monthly,optin))
         return {"saved":True}
     if action != "overview":
         raise HTTPException(404)
@@ -185,7 +187,10 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
                 models=[dict(m.model_dump(mode="json",include={"provider","id","input","output"}),display_name=names.get(m.key,""))
                         for m in catalog(v.models_json).values() if grid.allowed(m,benefit,groups)],
                 simulation=await asyncio.to_thread(grid.usage_report,uid) if v.mode=="simulate" else None,
-                transactions=snapshot["transactions"],consent=policy==revision,
+                transactions=snapshot["transactions"],consent=policy in (revision,revision+context.LONG_POLICY),
+                long_context=policy==revision+context.LONG_POLICY,
+                long_context_limit=context.INPUT if plan else 0,
+                default_context_limit=context.DEFAULT_INPUT if plan else 0,
                 daily_limit=daily,monthly_limit=monthly,revision=revision)
 
 

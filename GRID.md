@@ -291,6 +291,25 @@ at a valid Unicode boundary, re-metered and marked in the receipt. Incomplete
 streams and upstream errors still release the reservation. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
+## Managed context
+
+The local SECONDARY Gemma 4 E4B route has a 32,768-token window. Allow
+20,480 input units, 8,192 for a streamed answer and 4,096 for framing and
+tokenizer differences. Model context and billable cl100k units are not
+identical. Other managed routes use a 16,384-unit input budget because the
+provider catalog does not report individual model windows. Paid requests
+keep the original input ceiling unless the
+resident checks the separate longer-history option in spending controls.
+This option neither enables media nor changes rates or personal caps.
+
+Automatic managed compaction runs after system prompts are applied. It
+preserves prior WebUI checkpoints, instructions and recent whole turns,
+extracting relevant sentences from older turns locally. No second inference,
+summary charge, extra free slot or rewrite of stored history is involved.
+When even a summary cannot fit, older turns are left out rather than
+rejecting the current turn. Only the resulting prompt is metered. An oversized current request alone
+is rejected before reserving funds.
+
 ## Free billing questions
 
 The wallet shows exact Doritos and the largest applicable display unit.

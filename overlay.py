@@ -75,6 +75,13 @@ replace_once("models/models.py",marker,marker+
              "                stmt = stmt.filter(Model.id.in_(filter['tasia_ids']))")
 replace_once("functions.py","    return pipe_models\n",
              "    from tasia_admin import named_models\n    return await named_models(pipe_models)\n")
+# The managed Pipe sees the complete prompt after WebUI injects model
+# instructions. Avoid starting a second generation for automatic summaries.
+marker="        split = await split_messages(messages, metadata, chat_system_prompt)"
+replace_once("utils/middleware.py",marker,
+             "        if form_data['model'].startswith('tasia_economy.') and model.get('pipe'):\n"
+             "            kept, checkpoint = await apply_summary_checkpoint(messages)\n"
+             "            return kept, checkpoint, []\n"+marker)
 marker="    try:\n        return JSONResponse({'data': models})"
 replace_once("main.py",marker,"    from tasia_guard import visible_models\n"
              "    from tasia_admin import named_models\n"
