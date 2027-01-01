@@ -1,5 +1,16 @@
 "use strict";
 
+// Integer scaling keeps even fractional media prices exact.
+function largerUnit(units, amount, scale = 1) {
+  if (!units?.length || !Number.isSafeInteger(amount)) return "";
+  const unit = units.slice(1).reverse().find(u => BigInt(amount) >= BigInt(u.value) * BigInt(scale));
+  if (!unit) return "";
+  const divisor = BigInt(unit.value) * BigInt(scale), n = BigInt(amount);
+  const fraction = String(n % divisor).padStart(String(divisor).length - 1, "0").replace(/0+$/, "");
+  const value = (n / divisor).toLocaleString() + (fraction ? (1.1).toLocaleString()[1] + fraction : "");
+  return `${unit.symbol} ${value} ${n === divisor ? unit.name : unit.plural}`;
+}
+
 // Keep simulations distinct from the authoritative money ledger.
 function showSimulation(report, admin = false) {
   const section = document.getElementById("simulation");

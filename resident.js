@@ -72,6 +72,14 @@ function render(data) {
   if (data.balance !== null && !Number.isSafeInteger(data.balance)) throw new Error();
   write("amount", data.balance === null ? "Unavailable" :
     `${data.balance.toLocaleString()} ${data.currency}`);
+  const units = data.denominations || [];
+  write("equivalent", largerUnit(units, data.balance));
+  byId("unitGuide").hidden = !units.length;
+  byId("unitList").replaceChildren(...units.map(u => {
+    const line = document.createElement("div");
+    line.textContent = `${u.symbol} 1 ${u.name}` + (u.value === 1 ? " (base unit)" : ` = ${u.value.toLocaleString()} ${data.currency}`);
+    return line;
+  }));
   const threshold = whole(data.low_balance);
   write("notice", data.balance !== null && data.balance <= threshold ?
     `Low balance · threshold ${threshold.toLocaleString()} ${data.currency}` : "");
@@ -109,7 +117,8 @@ function render(data) {
   byId("mediaConsent").checked = data.media_consent === true;
   if (!byId("mediaControls").hidden) {
     const price = (whole(data.media_micros)/1000000).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:6});
-    write("mediaTerms", `I agree to pay ${price} ${data.currency} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
+    const alt = largerUnit(units, data.media_micros, 1000000);
+    write("mediaTerms", `I agree to pay ${price} ${data.currency}${alt ? ` (${alt})` : ""} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
   }
   byId("daily").value = whole(data.daily_limit);
   byId("monthly").value = whole(data.monthly_limit);

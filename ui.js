@@ -480,7 +480,36 @@ function fields(parent, heading, keys, values, tier = "") {
     grid.append(label);
   }
 }
+let denominations = [];
+function displayUnits() {
+  $("unitEditor").hidden = !denominations.length;
+  $("unitFields").replaceChildren();
+  for (const unit of denominations) {
+    const row = node("div");
+    row.className = "grid";
+    for (const [key, title] of Object.entries({symbol:"Symbol", name:"Singular", plural:"Plural", value:"Doritos"})) {
+      const label = node("label", title), input = node("input");
+      input.name = key;
+      if (key === "value") input.type = "number";
+      input.value = unit[key];
+      input.disabled = unit.value === 1;
+      label.append(input);
+      row.append(label);
+    }
+    $("unitFields").append(row);
+  }
+}
+bind("saveUnits", async () => {
+  const units = Array.from($("unitFields").children, row =>
+    Object.fromEntries(Array.from(row.querySelectorAll("input"), el =>
+      [el.name, el.type === "number" ? el.valueAsNumber : el.value.trim()])));
+  if (!confirm("Update display denominations for all wallets? Balances and prices will not change.")) return;
+  denominations = (await api("denominations", {before: denominations, units})).units;
+  displayUnits();
+  info("Denominations saved.");
+});
 function displaySettings() {
+  displayUnits();
   for (const id of ["billingFields", "tiers", "schedule"]) $(id).replaceChildren();
   for (const [title, keys] of billingSections) fields($("billingFields"), title, keys, settings);
   fields($("schedule"), "Automatic discovery", ["discovery_minutes"], settings);
@@ -495,6 +524,7 @@ function displaySettings() {
 async function loadSettings() {
   const data = await api("settings");
   ({settings, providers, groups} = data);
+  denominations = data.denominations || [];
   const providerSelect = node("select");
   providerSelect.id = "provider";
   providerSelect.setAttribute("aria-label", "Provider");
@@ -587,7 +617,10 @@ async function stats() {
     $("summary").append(card);
   }
   for (const [name, value] of Object.entries(data.summary))
-    metric(name, name === "charged" && data.currency ? `${value} ${data.currency}` : value);
+    if (["charged","total_charged"].includes(name) && data.currency) {
+      const alt = largerUnit(data.denominations, value);
+      metric(name, `${value} ${data.currency}${alt ? ` (${alt})` : ""}`);
+    } else metric(name, value);
   showStats();
 }
 $("txFilter").oninput = showStats;

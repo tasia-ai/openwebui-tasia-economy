@@ -4,13 +4,14 @@ from pathlib import Path
 
 
 def main():
+    from tasia_units import DEFAULTS
     from playwright.sync_api import sync_playwright, expect
 
     root = Path(__file__).parent
     origin = "https://resident.invalid/"
     hostile = "<img src=x onerror=alert(1)>"
     data = dict(
-        mode="live", currency="Doritos", balance=7, low_balance=10,free_chats=20,chats_remaining=1,
+        mode="live", currency="Doritos", denominations=DEFAULTS, balance=125000, low_balance=150000,free_chats=20,chats_remaining=1,
         media_micros=112500000,media_consent=False,
         daily_remaining=50, monthly_remaining=130, unlimited=False,
         discount=10, member=hostile, consent=False, daily_limit=0,
@@ -57,6 +58,8 @@ def main():
         page.goto(origin + "resident.html")
         loc = page.locator
         expect(loc("#notice")).to_contain_text("Low balance")
+        expect(loc("#equivalent")).to_contain_text("12.5 Sheepies")
+        expect(loc("#unitList")).to_contain_text("1 Agi = 1,000,000 Doritos")
         expect(loc("#billing")).to_contain_text("1 of 20")
         expect(loc("#billing")).to_contain_text("require your consent")
         expect(loc("#history")).to_contain_text("0.500001")
@@ -75,6 +78,7 @@ def main():
         loc("#monthly").fill("0")
         loc("#consent").check()
         expect(loc("#mediaTerms")).to_contain_text("112.50 Doritos")
+        expect(loc("#mediaTerms")).to_contain_text("1.125 Bags")
         expect(loc("#mediaConsent")).not_to_be_checked()
         loc("#mediaConsent").check()
         loc("#save").click()

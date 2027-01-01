@@ -15,6 +15,7 @@ from open_webui.models.functions import Function, Functions
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.models.groups import Groups
 import grid_client as grid
+import tasia_units as units
 from manager import discover
 from tasia_economy import catalog, connection, Pipe, Policy, Wallet, avatar
 
@@ -122,6 +123,7 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         raise HTTPException(503,"Media price mismatch")
     media_policy,_,_=await asyncio.to_thread(grid.preferences,uid,media=True)
     return dict(mode=v.mode,currency=grid.currency_label(v.currency),balance=snapshot["balance"],low_balance=v.low_balance,
+                denominations=await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
                 media_micros=grid.MEDIA_TOKENS*rate,media_consent=bool(rate and media_policy==revision),
                 free_chats=grid.FREE_CHATS if plan else 0,
                 chats_remaining=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"]) if plan else 0,
@@ -145,6 +147,12 @@ async def edit(action: str, request: Request, response: Response):
         if len(data) > 4_000_000:
             raise HTTPException(413)
         body = json.loads(data)
+        if action=="denominations":
+            try:
+                updated=await asyncio.to_thread(units.catalog,body["before"],body["units"])
+                return {"units":updated}
+            except ValueError as exc:
+                raise HTTPException(400,str(exc)) from None
         if action == "discover":
             alias = body["provider"]
             return await asyncio.to_thread(discover, alias, body["rules"], await connection(alias))
@@ -152,11 +160,13 @@ async def edit(action: str, request: Request, response: Response):
         if action == "settings":
             v = await current()
             return dict(settings=settings(v),providers=list(aliases),previous=bool(v.previous_json),
+                        denominations=await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
                         groups=[dict(id=g.id,name=g.name) for g in await Groups.get_groups({})])
         if action == "stats":
             v=await current()
             financial = await grid.gateway(v,"stats")
             return {**financial,"mode":v.mode,"currency":grid.currency_label(v.currency),
+                    "denominations":await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
                     "simulation":await asyncio.to_thread(grid.usage_report) if v.mode=="simulate" else None}
         if action not in ("load", "save", "configure", "restore"):
             raise HTTPException(404)

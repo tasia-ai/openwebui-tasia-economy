@@ -285,6 +285,13 @@ do not use the 20 free chats and require the separate media policy below.
 
 ## Free billing questions
 
+The wallet shows exact Doritos and the largest applicable display unit.
+By default 1 Agi = 100 Sheepies = 10,000 Bags = 1,000,000 Doritos.
+Try “List denominations” or “125,000 Doritos in Sheepies”. The integrated
+admin Billing panel saves names, symbols and ascending powers of ten separately
+in `denominations.sqlite` in the private wallet directory. The base Dorito,
+prices, caps, consent, settlement and viewer balances are unchanged.
+
 “Is billing live?” checks the server-side mode and authorization flags.
 Live wallet and admin responses omit test usage. Historical test rows stay
 in the private database and are never presented as real transactions.

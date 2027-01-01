@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 
 import grid_client as grid
+import tasia_units as units
 from tasia_economy import avatar, catalog
 
 WALLET = "[Tasia Wallet](/api/v1/tasia-wallet/)"
@@ -50,6 +51,9 @@ def question(text):
         return None
     s=" ".join(text.lower().replace("’","'").strip(" \t\r\n.?!").split())
     s=re.sub(r"^(?:(?:hey|hi|tasia|please|can you|could you|tell me|show me|proszę|powiedz mi|pokaż mi)[, ]+)+","",s)
+    conversion=units.conversion(s)
+    if conversion:
+        return conversion
     if re.fullmatch(r"is (?:this|it|billing|this billing|tasia) (?:still |really )?(?:live|real|a simulation|in simulation mode|simulated)|is live billing enabled",s):
         return "mode"
     if re.fullmatch(r"how (?:many|much) doritos do i have(?: left| in my wallet)?|ile mam doritos"
@@ -98,6 +102,13 @@ async def answer(kind,v,user,model_id,metadata):
         identity=user.model_dump()
         if v.engine!="grid" or not v.require_uuid_subject or identity.get("role") not in ("admin","user"):
             return "Grid pricing is unavailable."
+        if isinstance(kind,tuple):
+            if grid.currency_label(v.currency)!="Doritos":
+                return "Dorito denominations are unavailable for this currency."
+            if kind[0]=="convert":
+                return f"**{kind[1]} = {kind[2]}**"
+            rows=units.catalog()
+            return " = ".join(units.display(rows[-1]["value"],r) for r in reversed(rows))
         if v.mode!="live":
             return f"Real billing is off. See {WALLET} for current settings."
         if kind=="mode":
@@ -116,7 +127,10 @@ async def answer(kind,v,user,model_id,metadata):
                 return f"View your private balance in {WALLET}."
             snapshot=await grid.gateway(v,"overview",avatar=uid)
             if kind=="balance":
-                await notify(metadata,"Available I-Grid balance: "+grid.amount(v.currency,format(int(snapshot["balance"]),",")))
+                balance=int(snapshot["balance"])
+                alt=units.equivalent(balance,units.catalog()) if grid.currency_label(v.currency)=="Doritos" else ""
+                await notify(metadata,"Available I-Grid balance: "+grid.amount(v.currency,format(balance,","))+
+                             (f" ({alt})" if alt else ""))
                 return f"Your balance is shown privately, not saved in this chat. {WALLET}"
             if not grid.chat_plan(v) or snapshot.get("chat_plan")!=grid.chat_plan(v):
                 return f"Check your current allowance in {WALLET}."
@@ -139,6 +153,9 @@ async def answer(kind,v,user,model_id,metadata):
             rate=grid.media_rate(v)
             if rate:
                 price=money(v.currency,Decimal(grid.MEDIA_TOKENS*rate)/grid.UNIT)
+                alt=units.equivalent(Decimal(grid.MEDIA_TOKENS*rate)/grid.UNIT,units.catalog()) if grid.currency_label(v.currency)=="Doritos" else ""
+                if alt:
+                    price+=f" ({alt})"
                 parts.append(f"**{price} per completed image, edit or song** ({grid.MEDIA_TOKENS:,} output units each). "
                              "Separate media opt-in required; free chats don’t cover media.")
             else:

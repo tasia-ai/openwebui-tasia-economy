@@ -36,6 +36,13 @@ with TestClient(app,base_url=origin,headers=headers) as client:
         return client.post(ADMIN+path,json=data)
     assert post("load").status_code==200
     settings=ok(post("settings"))["settings"]
+    units=ok(post("settings"))["denominations"]
+    assert [u["value"] for u in units]==[1,100,10000,1000000]
+    changed=[*units[:2],units[2]|{"value":1000},units[3]]
+    assert ok(post("denominations",before=units,units=changed))["units"]==changed
+    assert post("denominations",before=units,units=units).status_code==400
+    assert ok(post("denominations",before=changed,units=units))["units"]==units
+    assert ok(post("settings"))["settings"]==settings
     assert post("configure",before=settings,settings=settings|{"mode":"live"}).status_code!=200
     row={"id":"fixture","provider":"MAIN","input":"1.75","output":"2","enabled":False}
     raw=ok(post("save",before="[]",rows=[row]))["raw"]
@@ -49,6 +56,7 @@ with TestClient(app,base_url=origin,headers=headers) as client:
     ok(client.post("/api/v1/auths/signin",json=identity))
     assert client.get(ADMIN).status_code in (401,403)
     assert post("save",before="[]",rows=[row]).status_code in (401,403)
+    assert post("denominations",before=units,units=changed).status_code in (401,403)
     assert client.get(PORTAL).status_code==200
     assert client.post(PORTAL+"overview",json={}).status_code==403
     print("OK non-admin denied, wallet inaccessible without linked UUID")

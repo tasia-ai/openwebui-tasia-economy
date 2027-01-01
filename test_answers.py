@@ -46,9 +46,17 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         self.gateway.assert_awaited_once_with(self.v,"overview",avatar=self.uid)
         reply=await self.ask("What's my balance?")
         self.assertNotIn("87,654",reply)
-        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: 87,654 Doritos")
+        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: 87,654 Doritos (8.7654 Sheepies)")
         self.assertEqual(answers.question("How many Doritos do I have?"),"balance")
         self.assertEqual(self.gateway.await_count,2)
+        self.module.pipe.assert_not_called()
+
+    async def test_denominations(self):
+        self.assertIn("1 Agi = 100 Sheepies = 10,000 Bags = 1,000,000 Doritos",await self.ask("List denominations"))
+        self.assertIn("12.5 Sheepies",await self.ask("125,000 Doritos in Sheepies"))
+        self.assertIn("1 Agi = 10,000 Bags",await self.ask("How many Bags in one Agi?"))
+        self.assertIn("1.125 Bags",await self.ask("How much does an image cost?"))
+        self.gateway.assert_not_called()
         self.module.pipe.assert_not_called()
 
     async def test_live_status(self):

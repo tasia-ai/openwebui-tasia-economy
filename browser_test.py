@@ -46,8 +46,13 @@ def integrated_test(page, base):
         assert req.headers["x-manager"] == "same-origin"
         body = req.post_data_json
         if path == "settings":
+            from tasia_units import DEFAULTS
             result = dict(settings=settings, previous=True, providers=["MAIN", "OTHER"],
+                          denominations=DEFAULTS,
                           groups=[dict(id="pilot", name="Pilot")])
+        elif path == "denominations":
+            assert body["before"][2]["value"]==10000 and body["units"][2]["value"]==1000
+            result = dict(units=body["units"])
         elif path == "configure":
             assert body["before"] == settings
             settings.update(body["settings"])
@@ -93,6 +98,10 @@ def integrated_test(page, base):
     page.fill("#paid_sim_discount", "30")
     page.fill("#paid_sim_models", "test-*, mini")
     page.click("[data-panel=billing]")
+    page.locator("#unitFields [name=value]").nth(2).fill("1000")
+    page.once("dialog",lambda dialog:dialog.accept())
+    page.click("#saveUnits")
+    page.get_by_text("Denominations saved.").wait_for()
     page.select_option("#engine", "grid")
     page.fill("#connector_url", "http://example.invalid")
     page.click("#configure")
