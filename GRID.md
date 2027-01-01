@@ -149,6 +149,10 @@ POST origin, no embedded token. Changes persist in Function Valves.
   Background tasks marked by WebUI are rejected, not invoiced. Use a separate
   authorized system model for titles and tags. Supply WebUI message IDs or an
   `Idempotency-Key` for live clients. Do not generate a new key on retry.
+  The grid client buffers JSON or complete OpenAI-style SSE responses. In
+  simulation only, a missing usage record triggers a labeled local token estimate
+  using the WebUI `tiktoken` cache. Never settle an estimate: live mode discards
+  such responses and refunds the hold. Confirm provider usage before rollout.
 
 ## Settlement and activation — explicit owner approval required
 

@@ -107,6 +107,50 @@ def request_id(uid, model, metadata, request):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, model, key])))
 
 
+def completion(response, messages, live):
+    """Some compatible servers send SSE even when stream=false."""
+    usage = None
+    if response.headers.get("content-type","").split(";")[0].strip().lower() == "text/event-stream":
+        pieces, finished, done = [], False, False
+        for line in response.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                done = True
+                break
+            event = json.loads(payload)
+            if "error" in event:
+                raise ValueError("Upstream stream error")
+            if event.get("usage") is not None:
+                usage = event["usage"]
+            for choice in event.get("choices", []):
+                if choice.get("index",0) != 0:
+                    continue
+                delta = choice.get("delta") or {}
+                if delta.get("content"):
+                    pieces.append(delta["content"])
+                if choice.get("finish_reason") in ("stop","length"):
+                    finished = True
+        if not (finished and done):
+            raise ValueError("Incomplete upstream stream")
+        answer = "".join(pieces)
+    else:
+        result = response.json()
+        answer = result["choices"][0]["message"]["content"]
+        usage = result.get("usage")
+    if not isinstance(answer,str) or not answer.strip():
+        raise ValueError("Empty provider response")
+    if usage is None:
+        if live:
+            raise ValueError("Verified usage required")
+        import tiktoken
+        tokenizer = tiktoken.get_encoding("cl100k_base")
+        prompt = 3 + sum(4 + len(tokenizer.encode_ordinary(m["content"])) for m in messages)
+        return answer,prompt,len(tokenizer.encode_ordinary(answer)),True
+    return answer,usage["prompt_tokens"],usage["completion_tokens"],False
+
+
 async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, metadata, request):
     live = v.mode == "live"
     pmax, cmax = v.prompt_limit, data["max_tokens"]
@@ -137,9 +181,7 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
             response = await asyncio.wait_for(client.post(base+"/chat/completions",
                                               json=data, headers=headers), timeout=180)
             response.raise_for_status()
-            result = response.json()
-        answer = result["choices"][0]["message"]["content"]
-        p,c = result["usage"]["prompt_tokens"], result["usage"]["completion_tokens"]
+        answer,p,c,estimated = await asyncio.to_thread(completion,response,data.get("messages",[]),live)
         if (type(p) is not int or type(c) is not int or not 0<p<=pmax or not 0<=c<=cmax
                 or not isinstance(answer,str) or not answer):
             raise ValueError()
@@ -166,7 +208,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
         fd,fm,micros = quote(p,c,d,m,*rates,discount)
         receipt = {"balance":snapshot["balance"],"micros":micros,"charged":0,"free":fd+fm}
     if emitter:
-        text = (f"{v.mode} · {p} in / {c} out · free {receipt.get('free',0)} · "
+        label = "simulate (estimated tokens and cost)" if estimated else v.mode
+        text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "
                 f"cost {v.currency}{receipt['micros']/UNIT:.6f} · debited {v.currency}{receipt['charged']} · "
                 f"balance {v.currency}{receipt['balance']}")
         if receipt["balance"] <= v.low_balance:

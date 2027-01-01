@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, Mock
 
 import httpx
 import grid_client as grid
@@ -13,6 +13,20 @@ from tasia_economy import Pipe, Policy
 
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    def test_sse_requires_complete_stream_and_live_usage(self):
+        body = 'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n'
+        def stream(text):
+            return httpx.Response(200,headers={"content-type":"text/event-stream; charset=utf-8"},text=text)
+        with self.assertRaises(ValueError):
+            grid.completion(stream(body),[],False)
+        with self.assertRaises(ValueError):
+            grid.completion(stream(body+"data: [DONE]\n"),[],True)
+        usage = 'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1}}\n\n'
+        self.assertEqual(grid.completion(stream(body+usage+"data: [DONE]\n"),[],True),("OK",4,1,False))
+        tokenizer = Mock()
+        tokenizer.get_encoding.return_value.encode_ordinary.return_value=[1]
+        with patch.dict("sys.modules",{"tiktoken":tokenizer}):
+            self.assertEqual(grid.completion(stream(body+"data: [DONE]\n"),[],False),("OK",3,1,True))
     def setUp(self):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
