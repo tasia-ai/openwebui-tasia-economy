@@ -13,6 +13,84 @@ from tasia_economy import Pipe, Policy
 
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_stream_refunds_once(self):
+        from tasia_media import stream_managed
+        os.environ.update(TASIA_CHAT_PLAN=grid.CHAT_PLAN,TASIA_FREE_STREAM_LIMIT="8192")
+        class Chunks(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"An unfinished stream of text here."}}]}\n\n'
+                await asyncio.Event().wait()
+        def provider(req):
+            self.assertEqual(json.loads(req.content)["max_tokens"],1024)
+            return httpx.Response(200,headers={"content-type":"text/event-stream"},stream=Chunks())
+        async def pipe(body,__metadata__):
+            data={"messages":[{"content":"hi"}],"max_tokens":1024}
+            return await grid.run_grid(*self.args[:5],data,*self.args[6:9],__metadata__,None)
+        replies=[dict(chat_plan=grid.CHAT_PLAN,completed_today=0,pending_today=0),
+                 dict(chat_plan=grid.CHAT_PLAN,free_chat=True),dict(state="void")]
+        client=httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        with patch.object(grid,"gateway",side_effect=replies) as wallet, \
+             patch.object(httpx,"AsyncClient",return_value=client), \
+             patch.object(grid,"tariff_tokens",return_value=1):
+            it=stream_managed(Mock(pipe=pipe),(),dict(body={"model":"fixture","max_tokens":1024},__metadata__=self.args[9]))
+            self.assertIn("choices",await asyncio.wait_for(anext(it),3))
+            await it.aclose()
+            self.assertEqual([c.args[1] for c in wallet.await_args_list],["overview","reserve","refund"])
+
+    async def test_free_stream_one_reservation_and_no_replay(self):
+        from tasia_media import stream_managed
+        os.environ.update(TASIA_CHAT_PLAN=grid.CHAT_PLAN,TASIA_FREE_STREAM_LIMIT="8192")
+        first="a"*1200
+        resume=asyncio.Event()
+        class Chunks(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for piece in (first,"end"):
+                    yield ("data: "+json.dumps({"choices":[{"delta":{"content":piece}}]})+"\n\n").encode()
+                    await resume.wait()
+                yield b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+        def provider(req):
+            payload=json.loads(req.content)
+            self.assertTrue(payload["stream"])
+            self.assertEqual(payload["max_tokens"],8192)
+            return httpx.Response(200,headers={"content-type":"text/event-stream"},stream=Chunks())
+        async def pipe(body,__metadata__):
+            data={"messages":[{"content":"hi"}],"max_tokens":1024}
+            return await grid.run_grid(*self.args[:5],data,*self.args[6:9],__metadata__,None)
+        replies=[dict(chat_plan=grid.CHAT_PLAN,completed_today=0,pending_today=0),
+                 dict(chat_plan=grid.CHAT_PLAN,free_chat=True),dict(state="paid")]
+        client=httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        with patch.object(grid,"gateway",side_effect=replies) as wallet, \
+             patch.object(httpx,"AsyncClient",return_value=client), \
+             patch.object(grid,"tariff_tokens",side_effect=lambda parts,limit:sum(map(len,parts))):
+            it=stream_managed(Mock(pipe=pipe),(),dict(body={"model":"fixture"},__metadata__=self.args[9]))
+            chunk=await asyncio.wait_for(anext(it),3)
+            self.assertEqual(chunk["choices"][0]["delta"]["content"],first)
+            self.assertEqual(wallet.await_count,2)
+            resume.set()
+            self.assertEqual([x["choices"][0]["delta"]["content"] async for x in it],["end"])
+            self.assertEqual([c.args[1] for c in wallet.await_args_list],["overview","reserve","finish"])
+            self.assertEqual(wallet.await_args_list[1].kwargs["completion_tokens"],8192)
+            self.assertEqual(wallet.await_args_list[2].kwargs["completion_tokens"],1203)
+
+    def test_gateway_ignores_limit(self):
+        body='data: '+json.dumps({"choices":[{"delta":{"content":"long reply"},"finish_reason":"stop"}]})+'\n\n'
+        def stream(text):
+            return httpx.Response(200,headers={"content-type":"text/event-stream"},text=text)
+        enc=Mock()
+        enc.encode_ordinary.side_effect=lambda s:list(s.encode())
+        enc.decode.side_effect=lambda ids,errors:bytes(ids).decode(errors=errors)
+        with patch.dict("sys.modules",{"tiktoken":Mock(get_encoding=Mock(return_value=enc))}):
+            full=stream(body+"data: [DONE]\n")
+            self.assertEqual(grid.managed_reply(full,(3,4),True),("long",3,4,False,True))
+            with self.assertRaisesRegex(ValueError,"Paid reply"):
+                grid.managed_reply(full,(3,4),False)
+            with self.assertRaisesRegex(ValueError,"Incomplete"):
+                grid.managed_reply(stream(body),(3,4),True)
+            with self.assertRaisesRegex(ValueError,"Upstream stream error"):
+                grid.managed_reply(stream(body.replace("long reply","Upstream chat service returned an error.")+"data: [DONE]\n"),(3,4),True)
+            emoji=stream(body.replace("long reply","abc🐑xyz")+"data: [DONE]\n")
+            self.assertEqual(grid.managed_reply(emoji,(3,5),True),("abc",3,3,False,True))
+
     def test_accounting_guard_blocks_new_holds_not_refunds(self):
         import grid_worker
         ledger=Mock(config={"require_protected_wallets":True})

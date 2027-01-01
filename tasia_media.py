@@ -749,6 +749,43 @@ async def native_admin_image(request,user,body,metadata):
     return StreamingResponse(stream(),media_type="text/event-stream")
 
 
+async def stream_managed(module,args,kwargs):
+    """Forward live deltas through WebUI's Pipe iterator, not a second socket message."""
+    queue=asyncio.Queue(maxsize=32)
+    meta=dict(kwargs.get("__metadata__") or {})
+    kwargs={**kwargs,"__metadata__":{**meta,"_tasia_delta":queue.put,
+        "_tasia_limit":kwargs["body"].get("max_completion_tokens") or kwargs["body"].get("max_tokens")}}
+    async def produce():
+        try:
+            answer=await module.pipe(*args,**kwargs)
+        except Exception as exc:
+            await queue.put(("error",str(exc) if isinstance(exc,ValueError) else "Chat unavailable"))
+        else:
+            await queue.put(("end",answer))
+    task=asyncio.create_task(produce())
+    sent=0
+    try:
+        while True:
+            item=await queue.get()
+            if isinstance(item,tuple):
+                kind,answer=item
+                if kind=="error":
+                    yield {"error":{"detail":answer}}
+                    return
+                chunk=answer[sent:]
+            else:
+                chunk=item
+            if chunk:
+                sent+=len(chunk)
+                yield {"object":"chat.completion.chunk","model":kwargs["body"]["model"],
+                       "choices":[{"index":0,"delta":{"content":chunk},"finish_reason":None}]}
+            if isinstance(item,tuple):
+                return
+    finally:
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
+
 def media_pipe(module,pipe_id,user,metadata=None,request=None):
     if pipe_id=="tasia_economy" and os.getenv("TASIA_PROXY_SERVER"):
         @wraps(module.pipe)
@@ -776,6 +813,8 @@ def media_pipe(module,pipe_id,user,metadata=None,request=None):
                     result=await proxy_command(module,user,request,metadata,body,"generate_image",text.strip(),natural=True)
                     if result is not None:
                         return result
+            if body.get("stream") and module.valves.mode=="live" and module.valves.engine=="grid":
+                return stream_managed(module,args,kwargs)
             return await module.pipe(*args,**kwargs)
         return managed
     if pipe_id=="tasia_music" and hasattr(module,"_request"):

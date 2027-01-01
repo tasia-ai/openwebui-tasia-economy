@@ -280,7 +280,15 @@ prices. The plan defines its own unit, **not** an estimate of provider usage:
 sum `cl100k_base.encode_ordinary` lengths separately for all text messages
 sent (including system text and history), and count returned answer text
 separately. No framing or hidden reasoning. Reserve exact input plus maximum
-output. Out-of-bounds replies are rejected and refunded. Images and songs
+output. Out-of-bounds paid replies are rejected and refunded. Streaming browser
+turns with no explicit output limit can set `TASIA_FREE_STREAM_LIMIT=8192`
+on the server. This raises only the daily free reservation ceiling, never a
+paid hold. A single request streams model text as it arrives, withholding
+the tail until validation and settlement. Paid text remains buffered until
+settled. No automatic retries or new paid turns. For daily free
+chats only, a complete reply exceeding the requested output limit is capped
+at a valid Unicode boundary, re-metered and marked in the receipt. Incomplete
+streams and upstream errors still release the reservation. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
 ## Free billing questions

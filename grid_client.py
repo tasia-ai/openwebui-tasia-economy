@@ -3,6 +3,7 @@ import asyncio
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -286,11 +287,8 @@ def response_text(response):
     return answer,usage
 
 
-def completion(response, messages, live, tariff=None):
+def completion(response, messages, live):
     answer,usage=response_text(response)
-    if tariff is not None:
-        prompt,maximum = tariff
-        return answer,prompt,tariff_tokens([answer],maximum),False
     if usage is None or usage == {}:
         if live:
             raise ValueError("Verified usage required")
@@ -299,6 +297,96 @@ def completion(response, messages, live, tariff=None):
         prompt = 3 + sum(4 + len(tokenizer.encode_ordinary(m["content"])) for m in messages)
         return answer,prompt,len(tokenizer.encode_ordinary(answer)),True
     return answer,usage["prompt_tokens"],usage["completion_tokens"],False
+
+
+def check_provider_text(answer):
+    if answer.strip().endswith(("Upstream chat service returned an error.","Internal server error.")) or \
+            "Upstream human verification is required for this browser profile." in answer:
+        raise ValueError("Upstream stream error")
+
+
+def managed_reply(response,tariff,free_chat):
+    answer,_=response_text(response)
+    check_provider_text(answer)
+    prompt,maximum=tariff
+    try:
+        return answer,prompt,tariff_tokens([answer],maximum),False,False
+    except ValueError as exc:
+        if str(exc)!="Text limit exceeded":
+            raise
+        if not free_chat:
+            raise ValueError("Paid reply exceeded output limit") from None
+    # Some gateways ignore max_tokens. Keep a valid Unicode prefix and
+    # re-meter exactly what is delivered, never an incomplete UTF-8 token.
+    import tiktoken
+    enc=tiktoken.get_encoding("cl100k_base")
+    tokens=enc.encode_ordinary(answer[:maximum*128+1])[:maximum]
+    while tokens:
+        prefix=enc.decode(tokens,errors="ignore")
+        if not prefix.strip() or not answer.startswith(prefix):
+            break
+        count=len(enc.encode_ordinary(prefix))
+        if 0<count<=maximum:
+            return prefix,prompt,count,False,True
+        tokens=tokens[:max(0,len(tokens)-(count-maximum))]
+    raise ValueError("Empty provider response")
+
+
+async def stream_free(client,base,data,headers,emit,tariff):
+    """Only free reservations stream before settlement. Never replay a request."""
+    async with client.stream("POST",base+"/chat/completions",json={**data,"stream":True},headers=headers) as response:
+        response.raise_for_status()
+        if response.headers.get("content-type","").split(";")[0].strip().lower()!="text/event-stream":
+            await response.aread()
+            return await asyncio.to_thread(managed_reply,response,tariff,True)
+        lines=[]
+        pending=""
+        sent=""
+        size=0
+        maximum=tariff[1]
+        buffering=False
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            size+=len(line)
+            if size>32_000_000:
+                raise ValueError("Excessive upstream stream")
+            lines.append(line)
+            payload=line[5:].strip()
+            if payload=="[DONE]":
+                break
+            if buffering:
+                continue
+            event=json.loads(payload)
+            if "error" in event:
+                raise ValueError("Upstream stream error")
+            for choice in event.get("choices",[]):
+                if choice.get("index",0)==0:
+                    delta=(choice.get("delta") or {}).get("content") or ""
+                    check_provider_text(delta)
+                    pending+=delta
+            if len(pending)>=32 and len(sent)<maximum*128:
+                candidate=sent+pending
+                # Byte count is a safe upper bound on cl100k token count.
+                if len(candidate.encode())>maximum:
+                    if len(pending)<256:
+                        continue
+                    try:
+                        count=await asyncio.to_thread(tariff_tokens,[candidate],maximum)
+                    except ValueError:
+                        buffering=True
+                        continue
+                    if count>maximum-64:
+                        buffering=True
+                        continue
+                await emit(pending)
+                sent=candidate
+                pending=""
+        buffered=httpx.Response(200,headers={"content-type":"text/event-stream"},text="\n".join(lines))
+        result=await asyncio.to_thread(managed_reply,buffered,tariff,True)
+        if not result[0].startswith(sent):
+            raise ValueError("Inconsistent upstream stream")
+        return result
 
 
 async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, metadata, request):
@@ -312,6 +400,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
     ref = dict(avatar=uid, request_id=rid)
     plan = chat_plan(v)
     tariff = None
+    delta=(metadata or {}).get("_tasia_delta")
+    extended=False
     if live:
         consent = policy == revision(v,tier)
         if plan:
@@ -324,6 +414,12 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
                 if status["completed_today"]+status["pending_today"]>=FREE_CHATS:
                     raise ValueError("Your last free chat is still in progress. Try again shortly.")
                 consent = False
+                free_max=int(os.getenv("TASIA_FREE_STREAM_LIMIT","0"))
+                if callable(delta) and not metadata.get("_tasia_limit") and cmax==v.output_limit and cmax<free_max<=100000:
+                    cmax=free_max
+                    tariff=(pmax,cmax)
+                    data={**data,"max_tokens":cmax}
+                    extended=True
             elif not consent and quote(pmax,cmax,max(0,benefit.daily_tokens-status["d"]),
                     max(0,benefit.monthly_tokens-status["m"]),*rates,discount)[2]:
                 raise ValueError("20 free chats used. Review rates and opt in at /api/v1/tasia-wallet/ or wait until 00:00 UTC.")
@@ -361,11 +457,21 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
     try:
         if plan and reservation.get("chat_plan")!=plan:
             raise ValueError("Incompatible reservation")
+        if extended and not reservation["free_chat"]:
+            raise ValueError("Free slot unavailable")
+        clipped=False
         async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
-            response = await asyncio.wait_for(client.post(base+"/chat/completions",
-                                              json=data, headers=headers), timeout=180)
-            response.raise_for_status()
-        answer,p,c,estimated = await asyncio.to_thread(completion,response,data.get("messages",[]),live,tariff)
+            if tariff and reservation["free_chat"] and callable(delta):
+                answer,p,c,estimated,clipped=await asyncio.wait_for(
+                    stream_free(client,base,data,headers,delta,tariff),timeout=180)
+            else:
+                response = await asyncio.wait_for(client.post(base+"/chat/completions",
+                                                  json=data, headers=headers), timeout=180)
+                response.raise_for_status()
+                if tariff:
+                    answer,p,c,estimated,clipped=await asyncio.to_thread(managed_reply,response,tariff,reservation["free_chat"])
+                else:
+                    answer,p,c,estimated = await asyncio.to_thread(completion,response,data.get("messages",[]),live)
         if (type(p) is not int or type(c) is not int or not 0<p<=pmax or not 0<=c<=cmax
                 or not isinstance(answer,str) or not answer):
             raise ValueError()
@@ -379,7 +485,17 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
                 raise ValueError(f"Refund pending reconciliation: {rid}") from None
         if isinstance(exc, asyncio.CancelledError):
             raise
-        raise ValueError("Provider failed; no charge") from None
+        reasons={"Paid reply exceeded output limit":"Reply exceeded the output limit. Ask for a shorter answer",
+                 "Incomplete upstream stream":"Provider stopped before completing the reply",
+                 "Empty provider response":"Provider returned no text",
+                 "Upstream stream error":"Provider reported an error"}
+        reason=reasons.get(str(exc),"Provider failed")
+        if isinstance(exc,(TimeoutError,httpx.TimeoutException)):
+            reason="Provider timed out"
+        if isinstance(exc,httpx.HTTPStatusError):
+            reason=f"Provider returned HTTP {exc.response.status_code}"
+        logging.warning("Managed chat %s: %s (%s)",model.key,reason,type(exc).__name__)
+        raise ValueError(f"{reason}; no charge") from None
     if live:
         for attempt in range(2):
             try:
@@ -406,6 +522,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
             from tasia_units import wallet_balance
             balance=await asyncio.to_thread(wallet_balance,v.currency,receipt["balance"])
             text=f"{label} · {p} in / {c} out"
+            if clipped:
+                text+=" · Output limit reached — ask to continue"
             if receipt.get("free"):
                 text+=f" · {receipt['free']} free tokens"
             if plan and reservation["free_chat"] and not receipt["micros"] and not receipt["charged"]:
