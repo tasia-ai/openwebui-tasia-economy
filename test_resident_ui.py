@@ -1,0 +1,89 @@
+"""Run directly with Python. All HTTP traffic is mocked in Chrome."""
+
+from pathlib import Path
+
+
+def main():
+    from playwright.sync_api import sync_playwright, expect
+
+    root = Path(__file__).parent
+    origin = "https://resident.invalid/"
+    hostile = "<img src=x onerror=alert(1)>"
+    data = dict(
+        mode="live", currency="L$", balance=7, low_balance=10,
+        daily_remaining=50, monthly_remaining=130, unlimited=False,
+        discount=10, member=hostile, consent=False, daily_limit=0,
+        monthly_limit=100, revision="v1",
+        models=[dict(provider="MAIN", id=hostile, input="0.5", output=2)],
+        transactions=[dict(model=hostile, created=1700000000, state="settled",
+                           charged=1, micros=500001, prompt_tokens=21, completion_tokens=42)],
+    )
+    saves = []
+
+    def respond(route):
+        req = route.request
+        path = req.url.removeprefix(origin)
+        if path in ("resident.html", "resident.css", "resident.js"):
+            return route.fulfill(path=root / path)
+        if path not in ("preferences", "overview"):
+            return route.abort()
+        assert req.method == "POST"
+        assert req.headers["x-manager"] == "same-origin"
+        assert req.headers["content-type"] == "application/json"
+        if path == "overview":
+            assert req.post_data_json == {}
+            return route.fulfill(json=data)
+        saves.append(req.post_data_json)
+        if len(saves) > 1:
+            return route.fulfill(status=409, body="PRIVATE ERROR DETAILS")
+        data.update(saves[-1])
+        data.update(revision="v2", balance=None, unlimited=True, transactions=[])
+        return route.fulfill(json={"ok": True})
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        )
+        page = browser.new_page(locale="en-US", viewport={"width": 360, "height": 800})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", respond)
+        page.goto(origin + "resident.html")
+        loc = page.locator
+        expect(loc("#notice")).to_contain_text("Low balance")
+        expect(loc("#history")).to_contain_text("0.500001")
+        expect(loc("#models")).to_contain_text(hostile)
+        expect(loc("img")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for invalid in ("", "-1", "1.2", "1e2", "99999999999999999999"):
+            loc("#daily").fill(invalid)
+            loc("#save").click()
+            assert not saves
+        loc("#daily").fill("20")
+        loc("#monthly").fill("0")
+        loc("#consent").check()
+        loc("#save").click()
+        expect(loc("#amount")).to_have_text("Unavailable")
+        expect(loc("#day")).to_have_text("Unlimited")
+        expect(loc("#history")).to_contain_text("No recent")
+        assert saves == [dict(consent=True, daily_limit=20, monthly_limit=0, revision="v1")]
+        loc("#consent").uncheck()
+        loc("#save").click()
+        expect(loc("#status")).to_contain_text("Could not confirm")
+        assert saves[-1]["revision"] == "v2" and not saves[-1]["consent"]
+        expect(loc("#dashboard")).to_be_hidden()
+        expect(loc("#save")).to_be_disabled()
+        expect(loc("body")).not_to_contain_text("PRIVATE ERROR DETAILS")
+        data["revision"] = ""
+        loc("#refresh").click()
+        expect(loc("#status")).to_contain_text("Wallet unavailable")
+        expect(loc("#save")).to_be_disabled()
+        data.update(revision="v3", mode="simulate")
+        loc("#refresh").click()
+        expect(loc("#mode")).to_have_text("Simulation")
+        assert not errors, errors
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

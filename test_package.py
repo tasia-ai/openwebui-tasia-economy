@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import types
 import unittest
 import uuid
 from pathlib import Path
@@ -72,6 +73,42 @@ class Package(unittest.TestCase):
         self.assertEqual(self.query(), 10)
         self.chat()
         self.assertEqual(self.query(), 9)
+
+    def test_group_membership(self):
+        async def groups(uid):
+            return [types.SimpleNamespace(id="pilot")] if uid == "member" else []
+
+        module = types.SimpleNamespace(Groups=types.SimpleNamespace(get_groups_by_member_id=groups))
+        self.v.models_json = json.dumps([MODEL | {"group": "pilot"}])
+        with patch.dict("sys.modules", {"open_webui.models.groups": module}):
+            with self.assertRaisesRegex(ValueError, "access denied"):
+                self.chat(user=USER | {"id": "outsider"})
+            self.assertEqual(self.chat(user=USER | {"id": "member"}), "Hello")
+
+    def test_staged_lock(self):
+        with patch.dict(os.environ, TASIA_SIMULATION_ONLY="1", TASIA_RESIDENT_ROLLOUT="0"):
+            with self.assertRaisesRegex(ValueError, "Strict simulation"):
+                self.chat()
+            self.v.mode = "simulate"
+            with self.assertRaisesRegex(ValueError, "rollout"):
+                self.chat()
+            with self.assertRaisesRegex(ValueError, "locked"):
+                Wallet(self.v).finish(UID, "ignored")
+
+    def test_https_check(self):
+        self.v.https_check = True
+        self.v.minimum_balance = 3
+        with patch.object(Wallet, "connect", side_effect=AssertionError("SQL fallback")), \
+             patch.object(Wallet, "check_https", return_value="verified") as check:
+            with self.assertRaisesRegex(ValueError, "only support simulation"):
+                self.chat()
+            check.assert_not_called()
+            self.v.mode = "simulate"
+            self.assertEqual(self.chat(), "Hello")
+            check.assert_called_once_with(UID, 10)
+            check.side_effect = ValueError("unavailable")
+            with self.assertRaisesRegex(ValueError, "Check SSO"):
+                self.chat()
 
     def test_identification(self):
         for u in [

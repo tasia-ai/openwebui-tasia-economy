@@ -1,22 +1,31 @@
 # Tasia Economy for Open WebUI
 
-**0.1.0 · staging preview · text chat**  
-One package with an Open WebUI Pipe and a local bulk model editor. The Pipe checks an OpenSim avatar wallet before sending a paid request to an OpenAI-compatible provider. The editor manages the models exposed by this Pipe. You can run the editor with billing switched off.
+**0.2.0 · Open WebUI 0.14.3 · text chat**
+
+The **grid** engine integrates a managed Open WebUI Pipe, authenticated admin
+editor, resident portal and a signed HTTPS bridge to a local MoneyD database.
+The generic SQL and original read-only HTTPS modes are separate compatibility
+options. **Do not use the single-wallet SQL engine for I-Grid settlement.**
+
+- **[Grid installation, configuration, activation, upgrade and rollback](GRID.md)**
+- Admin: `/api/v1/tasia/` · Resident: `/api/v1/tasia-wallet/`
+- [Change log](CHANGELOG.md) · [Test instructions](GRID.md#verification)
 
 **Start with a test group.** The default mode is `simulate`. It reads a wallet for priced chats and makes real provider calls, which can still cost your organization money. A second server-side switch protects live wallet writes.
 
 ## 1. Get the package
 
-Download the [ZIP](https://github.com/tasia-ai/openwebui-tasia-economy/archive/refs/heads/main.zip) and extract it, or use Git.
+Use the reviewed release or check out this integration branch before merge.
 
 ```bash
 git clone https://github.com/tasia-ai/openwebui-tasia-economy.git
 cd openwebui-tasia-economy
+git checkout integration/owui-admin-simulation
 ```
 
 Use a recent Open WebUI build supporting [async manifold Pipes](https://docs.openwebui.com/reference/plugins/functions/), Pydantic 2, admin Valves and the user OAuth mapping described below. Keep the existing I-Grid SSO installation. No extra billing container is required.
 
-## 2. Configure the Open WebUI server
+## 2. Standalone configuration (not the integrated Grid deployment)
 
 Add these environment variables to the **Open WebUI backend**. In Docker Compose, merge the keys into the existing service and recreate it. Supply keys through your deployment's secret management. Replace all examples.
 
@@ -41,6 +50,45 @@ Add more aliases as needed, e.g. `TASIA_LOCAL_URL` and `TASIA_LOCAL_KEY`. Omit a
 In off mode there is no wallet or SSO check. A zero/zero rate also bypasses wallet checks. Group rules still apply. Limit access using Open WebUI permissions. Keep native provider routes private to prevent direct unmetered use. Hiding a model only changes its visibility. Set a separate system model for titles and other background tasks. The Pipe rejects marked background tasks when billing is active.
 
 ## 3. Bulk model manager
+
+### Optional same-origin Docker deployment (Open WebUI 0.14.3)
+
+For staging, build `docker build --build-arg BASE=your-pinned-webui-image -t tasia-webui:simulation .`
+using the same Open WebUI image as your existing installation. The overlay checks
+specific backend handlers at build time. Revalidate routing, authentication and
+dependency compatibility before updating Open WebUI. Keep the existing database,
+mounts, login configuration and secret key. Example **additional** environment:
+
+```yaml
+TASIA_ADMIN_ORIGIN: https://webui.example
+TASIA_CONNECTIONS: '{"MAIN":0,"SECONDARY":1}'
+TASIA_SIMULATION_ONLY: "1"
+TASIA_ALLOW_LIVE: "NO"
+TASIA_RESIDENT_ROLLOUT: "0"
+```
+
+Install the Function as above, explicitly save `mode=simulate`, and leave the
+wallet password unset until a verified TLS endpoint and SELECT-only account are
+available. The derived image already contains the drivers when the base ships
+psycopg; omit the Function requirements line in that case. The aliases reference
+existing enabled bearer connections by zero-based index. Recheck mappings after
+reordering connections. Use only HTTPS or a trusted Docker host bridge.
+
+Open `/api/v1/tasia/` in an authenticated administrator session on that origin.
+This route uses the backend administrator dependency, not the standalone server
+or a persistent admin token. It checks Origin on POST and serializes catalog
+saves with a PostgreSQL row lock. Do not edit Valves concurrently in another UI.
+
+In this staging configuration the Pipe rejects non-admin requests and existing
+native access remains unchanged. **This is not a billing perimeter.** The
+optional `TASIA_RESIDENT_ROLLOUT=1` guard covers grid-domain and linked SSO
+accounts. Other identities retain native access. It restricts WebUI chat dispatch and native OpenAI/Ollama generation
+handlers. Before any rollout, separately secure provider ingress, test every
+enabled integration with a resident account, restrict other proxies and tools,
+and verify background tasks. Keep live settlement off for money services that
+require a two-sided transfer or their own transaction journal.
+
+### Standalone workstation
 
 Run on your **admin workstation** with Python 3.11+ and Bash. Use a short-lived Open WebUI administrator bearer token with access to the Functions Valves endpoints. If your installation restricts API keys, use an authorized admin session token or edit models_json directly.
 
@@ -101,7 +149,30 @@ The email must be a canonical UUID followed by @ and your configured domain. The
 
 Start with SELECT permission only. Use a test avatar with enough balance, submit a short prompt, and check the simulated usage status and unchanged wallet. Try an unlinked user and an underfunded account. Neither should reach the provider for a priced model.
 
-## 5. Before allowing live deductions
+### Optional signed HTTPS wallet check (simulation only)
+
+For a grid without database TLS, serve `wallet_check.php` via HTTPS on the
+database host with PHP 8.2+, sodium and PDO MySQL. Keep the database on loopback.
+Use a PHP-readable INI outside the web root with `username`, `password`,
+`port=3306` and `database=money` on separate lines. Prefer a dedicated account
+with only SELECT on `balances.user` and `balances.balance`. The handler uses a
+fixed read-only transaction and returns a boolean, never a balance. It neither
+creates missing wallets nor writes transaction records.
+
+Generate a fresh Ed25519 key pair with a trusted library. Replace
+`REPLACE_WITH_PUBLIC_KEY_HEX` with the raw public key in hex. Store only on the
+WebUI backend a restricted JSON file at `TASIA_CONNECTOR_FILE` (default
+`/app/backend/data/.tasia-wallet/client.json`) with `url` (absolute HTTPS URL)
+and `private_key` (32-byte raw private seed, hex). Never put it in Valves.
+The WebUI backend requires `cryptography` and `httpx`. Set `https_check=true`,
+`mode=simulate`, `TASIA_ALLOW_LIVE=NO` and leave `TASIA_DB_PASSWORD` unset.
+The signature covers the exact request, threshold, nonce, UUID and timestamp.
+Keep clocks synchronized within 30 seconds; duplicates within that window can
+only repeat the same read. No fallback to unencrypted remote SQL. Verify unsigned
+requests get 403 and a signed nonexistent wallet returns `sufficient=false`.
+Restrict ingress to WebUI where possible. Do not use this endpoint for settlement.
+
+## 5. Generic SQL only: before allowing live deductions
 
 **Direct SQL support assumes a unique text UUID and an authoritative integer wallet in a transactional database.** Every writer including the OpenSim money service must honor row locking or atomic balance updates. If your money server caches balances, calculates them from transactions, requires its own transfer records or uses a separate accounting API, keep simulation enabled and adapt the wallet code first. This implementation debits a wallet and records the charge in a separate ledger. It does not credit a treasury account.
 
@@ -147,4 +218,7 @@ python browser_test.py
 
 For a real driver test, create a **fresh disposable database** named tasia_disposable. Set TEST_DRIVER, TEST_HOST, TEST_PORT, TEST_USER and TASIA_DB_PASSWORD, then run `python smoke_sql.py`. This creates test tables, disables TLS for the isolated test and leaves the data for inspection. Never use a production database.
 
-The preview supports text chat and one optional group per model. It has no token streaming, tools, images, free daily token quotas, resident billing dashboard or automatic treasury transfers. The editor manages only Pipe models. Use [Open WebUI's native model controls](https://docs.openwebui.com/features/models/model-settings/) for other connections. Test against your installed Open WebUI and money service before rollout.
+The Pipe supports buffered text chat, not tools, images or token streaming. The
+integrated grid engine adds membership policies, allowances, a personal wallet
+and native treasury accounting. The editor manages Pipe models only. Native
+connections, ingress and other applications require separate access controls.

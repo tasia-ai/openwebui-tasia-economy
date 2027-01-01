@@ -1,0 +1,77 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch, AsyncMock
+
+import httpx
+import grid_client as grid
+from tasia_economy import Pipe, Policy
+
+
+class ClientTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        env = patch.dict(os.environ,TASIA_PRIVATE_DIR=private.name,TASIA_ALLOW_LIVE="YES",
+                         TASIA_SIMULATION_ONLY="0",TASIA_RESIDENT_ROLLOUT="1")
+        env.start()
+        self.addCleanup(env.stop)
+        self.uid = str(uuid.uuid4())
+        self.v = Pipe.Valves(engine="grid", mode="live",treasury=str(uuid.uuid4()))
+        self.m = Policy(id="test",enabled=True,input=1,output=2)
+        self.args = (self.v,self.uid,"regular",self.v.benefits["regular"],self.m,{"max_tokens":20},
+                     "https://provider.invalid",{},None,{"message_id":"message"},None)
+
+    def test_scoped_consent(self):
+        rev = grid.revision(self.v,"regular")
+        self.assertEqual(grid.preferences(self.uid),("",0,0))
+        grid.preferences(self.uid,(rev,5,10))
+        self.assertEqual(grid.preferences(self.uid),(rev,5,10))
+        self.assertEqual(grid.preferences(str(uuid.uuid4())),("",0,0))
+        self.v.currency = "other"
+        self.assertNotEqual(rev,grid.revision(self.v,"regular"))
+
+    def test_membership_filters(self):
+        b = self.v.benefits["regular"]
+        b.models = ["MAIN.te*"]
+        self.assertTrue(grid.allowed(self.m,b,set()))
+        self.m.group = "paid"
+        self.assertFalse(grid.allowed(self.m,b,set()))
+        self.assertTrue(grid.allowed(self.m,b,{"paid"}))
+        self.m.enabled = False
+        self.assertFalse(grid.allowed(self.m,b,{"paid"}))
+
+    async def test_no_write_when_locked(self):
+        for action in ("reserve","finish","refund","recover"):
+            with patch.dict(os.environ,TASIA_SIMULATION_ONLY="1"), self.assertRaises(ValueError):
+                await grid.gateway(self.v,action)
+
+    async def test_failed_or_interrupted_provider_refunds(self):
+        for failure in (httpx.ReadTimeout("timeout"),asyncio.CancelledError()):
+            gateway = AsyncMock(side_effect=[{"held":1},{"state":"void"}])
+            with patch.object(grid,"gateway",gateway), patch.object(httpx.AsyncClient,"post",side_effect=failure):
+                with self.assertRaises((ValueError,asyncio.CancelledError)):
+                    await grid.run_grid(*self.args)
+            self.assertEqual([x.args[1] for x in gateway.await_args_list],["reserve","refund"])
+            self.assertEqual(len({x.kwargs["request_id"] for x in gateway.await_args_list}),1)
+
+    async def test_no_generation_on_duplicate_or_db_failure(self):
+        for result in ({"duplicate":True},ConnectionError()):
+            with patch.object(grid,"gateway",side_effect=[result]), patch.object(httpx.AsyncClient,"post") as provider:
+                with self.assertRaises((ValueError,ConnectionError)):
+                    await grid.run_grid(*self.args)
+                provider.assert_not_awaited()
+
+    async def test_ambiguous_finish_retries_same_id_without_refund(self):
+        gateway = AsyncMock(side_effect=[{"held":1},ConnectionError(),{"state":"paid"}])
+        response = httpx.Response(200,request=httpx.Request("POST","https://provider.invalid"),
+                                  json={"choices":[{"message":{"content":"ok"}}],
+                                        "usage":{"prompt_tokens":4,"completion_tokens":2}})
+        with patch.object(grid,"gateway",gateway),patch.object(httpx.AsyncClient,"post",return_value=response):
+            self.assertEqual(await grid.run_grid(*self.args),"ok")
+        self.assertEqual([x.args[1] for x in gateway.await_args_list],["reserve","finish","finish"])
+        self.assertEqual(len({x.kwargs["request_id"] for x in gateway.await_args_list}),1)

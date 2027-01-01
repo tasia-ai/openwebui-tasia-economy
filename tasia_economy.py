@@ -1,7 +1,7 @@
 """
 title: Tasia Economy
 author: Tasia AI
-version: 0.1.0
+version: 0.2.0
 description: OpenSim wallet billing and managed OpenAI-compatible text models.
 requirements: pymysql, psycopg[binary]
 """
@@ -19,7 +19,7 @@ from decimal import Decimal
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 UNIT = 1_000_000  # millionths of a whole wallet unit
 
@@ -77,7 +77,47 @@ def source(provider):
     return base, {"Authorization": "Bearer " + key} if key else {}
 
 
+async def connection(provider):
+    """Resolve only explicitly mapped, enabled Open WebUI bearer connections."""
+    mapping = os.getenv("TASIA_CONNECTIONS")
+    if not mapping:
+        return source(provider)
+    from open_webui.routers.openai import get_openai_runtime_config
+
+    idx = json.loads(mapping)[provider]
+    enabled, urls, keys, configs = await get_openai_runtime_config()
+    url = urls[idx].rstrip("/")
+    config = configs.get(str(idx), configs.get(urls[idx], {}))
+    if (not enabled or not config.get("enable", True)
+            or config.get("auth_type", "bearer") != "bearer"
+            or not url.startswith(("https://", "http://host.docker.internal:"))):
+        raise ValueError("Unsupported or disabled provider")
+    return url, {"Authorization": "Bearer " + keys[idx]} if keys[idx] else {}
+
+
 class Wallet:
+    HOLD_TTL = 900
+    MAX_INT = (1 << 63) - 1
+
+    def _require_live(self):
+        if (self.v.mode != "live" or self.v.https_check or self.v.engine == "grid"
+                or os.getenv("TASIA_SIMULATION_ONLY") == "1"
+                or os.getenv("TASIA_ALLOW_LIVE") != "YES"):
+            raise ValueError("Live billing locked")
+
+    @classmethod
+    def _integer(cls, value, minimum=0, maximum=None):
+        if type(value) is not int or not minimum <= value <= (
+            cls.MAX_INT if maximum is None else maximum
+        ):
+            raise ValueError("Invalid wallet amount or usage")
+        return value
+
+    @staticmethod
+    def _identity(value, limit=36):
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError("Invalid reservation identity")
+
     def __init__(self, v):
         self.v = v
         self.demo = v.engine == "demo"
@@ -95,13 +135,20 @@ class Wallet:
 
     def connect(self):
         v = self.v
+        if v.engine == "grid" or v.https_check or (v.mode != "simulate" and os.getenv("TASIA_SIMULATION_ONLY") == "1"):
+            raise ValueError("SQL wallet locked")
         if self.demo:
+            if v.mode != "live":
+                from pathlib import Path
+                uri = Path(os.environ["TASIA_DEMO_FILE"]).resolve().as_uri()
+                return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=10)
             return sqlite3.connect(os.environ["TASIA_DEMO_FILE"], timeout=10)
         args = dict(
             host=v.host,
             port=v.port,
             user=v.username,
-            password=os.environ["TASIA_DB_PASSWORD"],
+            password=os.environ["TASIA_DB_PASSWORD" if v.credentials_profile == "client"
+                                else "TASIA_DB_PASSWORD_" + v.credentials_profile.upper()],
             connect_timeout=6,
         )
         ca = os.getenv("TASIA_CA_FILE")
@@ -110,12 +157,15 @@ class Wallet:
 
             ctx = ssl.create_default_context(cafile=ca) if v.tls else None
             return pymysql.connect(
-                **args, database=v.database, ssl=ctx, read_timeout=15
+                **args, database=v.database, ssl=ctx, read_timeout=15,
+                init_command="SET SESSION TRANSACTION READ ONLY" if v.mode != "live" else None,
             )
         import psycopg
 
         if ca:
             args["sslrootcert"] = ca
+        if v.mode != "live":
+            args["options"] = "-c default_transaction_read_only=on"
         return psycopg.connect(
             **args, dbname=v.database, sslmode="verify-full" if v.tls else "disable"
         )
@@ -126,13 +176,15 @@ class Wallet:
         try:
             cur = db.cursor()
             if self.demo:
-                cur.execute("BEGIN IMMEDIATE")
+                cur.execute("BEGIN IMMEDIATE" if self.v.mode == "live" else "BEGIN")
 
             def run(sql, *values):
                 cur.execute(sql if self.demo else sql.replace("?", "%s"), values)
                 return cur
 
             yield run
+            if self.v.mode == "live" and os.getenv("TASIA_SIMULATION_ONLY") == "1":
+                raise ValueError("Live billing locked")
             db.commit()
         except BaseException:
             db.rollback()
@@ -141,32 +193,74 @@ class Wallet:
             db.close()
 
     def balance(self, run, uid):
-        lock = "" if self.demo else " FOR UPDATE"
+        lock = " FOR UPDATE" if self.v.mode == "live" and not self.demo else ""
         rows = run(
             f"SELECT {self.bal} FROM {self.table} WHERE {self.uid}=?{lock}", uid
         ).fetchall()
-        if len(rows) != 1 or int(rows[0][0]) != rows[0][0]:
+        if len(rows) != 1 or type(rows[0][0]) not in (int, Decimal) or int(rows[0][0]) != rows[0][0]:
             raise ValueError("Expected one integer wallet")
         return int(rows[0][0])
 
     def adjust(self, run, uid, delta):
+        raise ValueError("Direct wallet adjustment locked; use reserve or finish")
+
+    def _apply(self, run, uid, balance, delta):
+        self._require_live()
+        expected = self._integer(balance + delta, -(1 << 63))
         if delta:
             result = run(
-                f"UPDATE {self.table} SET {self.bal}={self.bal}+? WHERE {self.uid}=?",
-                delta,
+                f"UPDATE {self.table} SET {self.bal}=? WHERE {self.uid}=? AND {self.bal}=?",
+                expected,
                 uid,
+                balance,
             )
-            if result.rowcount != 1:
+            if result.rowcount != 1 or self.balance(run, uid) != expected:
                 raise ValueError("Wallet update failed")
+        return expected
+
+    def _lock_wallet(self, run, uid):
+        # Always acquire the avatar lock before reading any ledger snapshot.
+        balance = self.balance(run, uid)
+        if self.mysql:
+            engines = run(
+                "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME IN (?,?)", self.v.wallet_table, self.v.ledger_table
+            ).fetchall()
+            if len(engines) != 2 or any(row[0] != "InnoDB" for row in engines):
+                raise ValueError("Transactional InnoDB wallet and ledger required")
+        return balance
 
     def reserve(self, uid, request, model, amount):
+        self._integer(amount, 1, self.MAX_INT // UNIT)
+        self._identity(uid)
+        self._identity(request)
+        self._identity(model, 220)
+        if self.v.mode != "simulate":
+            self._require_live()
+        if self.v.https_check:
+            if self.v.mode != "simulate":
+                raise ValueError("HTTPS checks only support simulation")
+            return self.check_https(uid, amount + self.v.minimum_balance)
+        if self.v.mode == "live":
+            # Commit refunds independently even if the new hold is too large.
+            self.recover_abandoned(uid)
         with self.session() as run:
-            balance = self.balance(run, uid)
+            if self.v.mode == "live":
+                self._require_live()
+                balance = self._lock_wallet(run, uid)
+                existing = run(
+                    f"SELECT request_id,avatar,model,held,state FROM {self.log} WHERE request_id=?",
+                    request,
+                ).fetchone()
+                if existing:
+                    if tuple(existing) != (request, uid, model, amount, "held"):
+                        raise ValueError("Conflicting or finalized reservation")
+                    return balance + amount
+            else:
+                balance = self.balance(run, uid)
             if balance < amount + self.v.minimum_balance:
                 raise ValueError("Insufficient funds for hold")
             if self.v.mode == "live":
-                if os.getenv("TASIA_ALLOW_LIVE") != "YES":
-                    raise ValueError("Live billing locked")
                 now = int(time.time())
                 for seconds, cap in [
                     (86400, self.v.daily_limit),
@@ -180,7 +274,7 @@ class Wallet:
                         ).fetchone()[0]
                         if spent + amount * UNIT > cap * UNIT:
                             raise ValueError("Spending limit")
-                run(
+                inserted = run(
                     f"INSERT INTO {self.log} (request_id,avatar,model,created,state,held) VALUES (?,?,?,?,'held',?)",
                     request,
                     uid,
@@ -188,21 +282,97 @@ class Wallet:
                     now,
                     amount,
                 )
-                self.adjust(run, uid, -amount)
+                if inserted.rowcount != 1:
+                    raise ValueError("Reservation failed")
+                self._apply(run, uid, balance, -amount)
             return balance
 
-    def finish(self, uid, request, cost=None, prompt=0, completion=0):
+    @staticmethod
+    def check_https(uid, required):
+        from pathlib import Path
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        config = json.loads(Path(os.getenv(
+            "TASIA_CONNECTOR_FILE", "/app/backend/data/.tasia-wallet/client.json"
+        )).read_text())
+        url = httpx.URL(config["url"])
+        if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
+            raise ValueError("Invalid connector URL")
+        key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(config["private_key"]))
+        nonce = uuid.uuid4().hex
+        payload = json.dumps(dict(ts=int(time.time()), nonce=nonce, avatar=uid, required=required)).encode()
+        signature = key.sign(b"tasia.wallet.v1\n" + payload).hex()
+        response = httpx.post(
+            url, content=payload, timeout=7, trust_env=False, follow_redirects=False,
+            headers={"Content-Type": "application/json", "X-Tasia-Signature": signature},
+        )
+        response.raise_for_status()
+        result = response.json()
+        if result.get("nonce") != nonce or result.get("sufficient") is not True:
+            raise ValueError("Insufficient funds or unavailable wallet")
+        # Never disclose the actual wallet balance to the chat backend.
+        return "verified"
+
+    def recover_abandoned(self, uid=None, request=None):
+        """Release expired holds, rechecking eligibility under each avatar lock."""
+        self._require_live()
+        if request is not None:
+            self._identity(request)
+        if uid is None:
+            query = f"SELECT DISTINCT avatar FROM {self.log} WHERE state='held' AND created<=?"
+            params = [int(time.time()) - self.HOLD_TTL]
+            if request is not None:
+                query += " AND request_id=?"
+                params.append(request)
+            with self.session() as run:
+                avatars = run(query, *params).fetchall()
+            return sum(self.recover_abandoned(row[0], request) for row in avatars)
+        self._identity(uid)
         with self.session() as run:
-            balance = self.balance(run, uid)
+            balance = self._lock_wallet(run, uid)
+            cutoff = int(time.time()) - self.HOLD_TTL
+            rows = run(
+                f"SELECT request_id,held FROM {self.log} "
+                "WHERE avatar=? AND state='held' AND created<=?",
+                uid, cutoff,
+            ).fetchall()
+            count = refund = 0
+            for rid, held in rows:
+                if request is not None and rid != request:
+                    continue
+                refund += self._integer(held, 1, self.MAX_INT // UNIT)
+                updated = run(
+                    f"UPDATE {self.log} SET state='void' WHERE avatar=? AND request_id=? "
+                    "AND state='held' AND created<=? AND held=? AND charged=0 AND micros=0",
+                    uid, rid, cutoff, held,
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("Hold recovery failed")
+                count += 1
+            self._apply(run, uid, balance, refund)
+            return count
+
+    def finish(self, uid, request, cost=None, prompt=0, completion=0):
+        self._require_live()
+        self._identity(uid)
+        self._identity(request)
+        self._integer(prompt)
+        self._integer(completion)
+        if cost is not None:
+            self._integer(cost)
+        with self.session() as run:
+            balance = self._lock_wallet(run, uid)
             row = run(
-                f"SELECT held,state FROM {self.log} WHERE avatar=? AND request_id=?",
+                f"SELECT held,state,avatar,request_id FROM {self.log} WHERE avatar=? AND request_id=?",
                 uid,
                 request,
             ).fetchone()
-            if not row or row[1] != "held":
+            if not row or row[1] in ("paid", "void"):
                 return balance
-            held = row[0]
-            if cost is not None and not 0 <= cost <= held * UNIT:
+            if tuple(row[2:]) != (uid, request):
+                raise ValueError("Conflicting reservation identity")
+            held = self._integer(row[0], 1, self.MAX_INT // UNIT)
+            if row[1] != "held" or (cost is not None and cost > held * UNIT):
                 raise ValueError("Invalid settlement")
             # Sum the fractional remainder while holding the same avatar lock.
             previous = run(
@@ -210,17 +380,36 @@ class Wallet:
                 uid,
             ).fetchone()[0]
             charge = (int(previous) % UNIT + (cost or 0)) // UNIT
-            self.adjust(run, uid, held - charge)
-            run(
-                f"UPDATE {self.log} SET state=?, micros=?, charged=?, prompt_tokens=?, completion_tokens=? WHERE request_id=?",
+            updated = run(
+                f"UPDATE {self.log} SET state=?, micros=?, charged=?, prompt_tokens=?, completion_tokens=? "
+                "WHERE request_id=? AND avatar=? AND state='held' AND held=?",
                 "paid" if cost is not None else "void",
                 cost or 0,
                 charge,
                 prompt,
                 completion,
                 request,
+                uid,
+                held,
             )
-            return balance + held - charge
+            if updated.rowcount != 1:
+                raise ValueError("Settlement failed")
+            return self._apply(run, uid, balance, held - charge)
+
+
+class Benefit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    group: str = Field("",max_length=80)
+    daily_tokens: int = Field(0,ge=0,le=2147483647)
+    monthly_tokens: int = Field(0,ge=0,le=2147483647)
+    discount: int = Field(0,ge=0,le=100)
+    models: list[str] = ["*"]
+    daily_limit: int = Field(0,ge=0,le=2147483647)
+    monthly_limit: int = Field(0,ge=0,le=2147483647)
+    unlimited: bool = False
+
+
+TIERS = ("admin","lifetime","paid_sim","grant","regular")
 
 
 class Pipe:
@@ -229,12 +418,29 @@ class Pipe:
         domain: str = "grid.example"
         oauth_provider: str = "oidc"
         require_uuid_subject: bool = True
-        engine: Literal["mysql", "mariadb", "postgres", "demo"] = "mysql"
+        engine: Literal["mysql", "mariadb", "postgres", "demo", "grid"] = "mysql"
+        treasury: str = ""
+        admin_exempt: bool = False
+        connector_url: str = ""
+        credentials_profile: str = Field("client", pattern=r"^[a-zA-Z0-9_-]{1,48}$")
+        rules: list[dict] = []
+        discovery_minutes: int = Field(0,ge=0,le=525600)
+        low_balance: int = Field(5,ge=0)
+        benefits: dict[str, Benefit] = {key:Benefit() for key in TIERS}
+        previous_json: str = ""
+
+        @field_validator("benefits")
+        @classmethod
+        def all_tiers(cls, value):
+            if set(value) != set(TIERS):
+                raise ValueError("Configure all tiers")
+            return value
         host: str = "localhost"
         port: int = Field(3306, ge=1, le=65535)
         database: str = "grid_money"
         username: str = "tasia_billing"
         tls: bool = True
+        https_check: bool = False
         wallet_table: str = "balances"
         uuid_column: str = "userUUID"
         balance_column: str = "balance"
@@ -259,14 +465,34 @@ class Pipe:
         ]
 
     async def pipe(
-        self, body: dict, __user__: dict, __event_emitter__=None, __task__=None
+        self, body: dict, __user__: dict, __event_emitter__=None, __task__=None,
+        __metadata__=None, __request__=None
     ):
         v = self.valves.model_copy()
+        if v.https_check and v.mode != "simulate":
+            raise ValueError("HTTPS checks only support simulation")
+        if os.getenv("TASIA_SIMULATION_ONLY") == "1":
+            if v.mode == "live" or not v.require_uuid_subject:
+                raise ValueError("Strict simulation required")
+            if __user__.get("role") != "admin":
+                if os.getenv("TASIA_RESIDENT_ROLLOUT") != "1":
+                    raise ValueError("Resident rollout is closed")
+                avatar(v, __user__)
+        if os.getenv("TASIA_CONNECTIONS"):
+            if os.getenv("TASIA_RESIDENT_ROLLOUT") != "1" and __user__.get("role") != "admin":
+                raise ValueError("Resident rollout is closed")
+            if v.mode == "live" and v.engine != "grid":
+                raise ValueError("Native grid settlement required")
         try:
             model = catalog(v.models_json)[body["model"].split(".", 1)[1]]
             if not model.enabled:
                 raise ValueError()
-            if model.group:
+            if v.engine == "grid":
+                from grid_client import allowed, membership, run_grid
+                tier, benefit, groups = await membership(v, __user__)
+                if not allowed(model, benefit, groups):
+                    raise ValueError()
+            elif model.group:
                 from open_webui.models.groups import Groups
 
                 groups = await Groups.get_groups_by_member_id(__user__["id"])
@@ -303,12 +529,18 @@ class Pipe:
             "max_tokens": output,
             "stream": False,
         }
-        base, headers = source(model.provider)
+        base, headers = await connection(model.provider)
+        exempt = v.admin_exempt and __user__.get("role") == "admin"
+        if v.engine == "grid" and not exempt and v.mode != "off":
+            if not v.require_uuid_subject or v.https_check:
+                raise ValueError("Strict grid identity required")
+            return await run_grid(v, avatar(v,__user__), tier, benefit, model, data, base,
+                                  headers, __event_emitter__, __metadata__, __request__)
         hold = (model.cost(v.prompt_limit, output) + UNIT - 1) // UNIT
         request = str(uuid.uuid4())
         balance = None
         live = False
-        if v.mode != "off" and hold:
+        if v.mode != "off" and hold and not exempt:
             try:
                 uid = avatar(v, __user__)
                 wallet = Wallet(v)
@@ -366,7 +598,8 @@ class Pipe:
                         f"Check ledger before retrying • {request}"
                     ) from None
             if __event_emitter__:
-                status = f"{v.mode} · {p} in / {c} out · {v.currency}{Decimal(cost)/UNIT} · balance {v.currency}{balance}"
+                wallet_status = "wallet verified" if v.https_check else f"balance {v.currency}{balance}"
+                status = f"{v.mode} · {p} in / {c} out · {v.currency}{Decimal(cost)/UNIT} · {wallet_status}"
                 try:
                     await __event_emitter__(
                         {

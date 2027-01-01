@@ -1,0 +1,178 @@
+"""Backend-only grid client, membership policy and resident preferences."""
+import asyncio
+import fnmatch
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+import httpx
+import time
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from grid_ledger import quote, UNIT
+
+
+def directory():
+    return Path(os.getenv("TASIA_PRIVATE_DIR", "/app/backend/data/.tasia-wallet"))
+
+
+def profile(v):
+    return json.loads((directory() / (v.credentials_profile + ".json")).read_text())
+
+
+def authorize(v):
+    if (v.mode != "live" or v.engine != "grid" or v.https_check
+            or not v.require_uuid_subject or not uuid.UUID(v.treasury).int
+            or os.getenv("TASIA_ALLOW_LIVE") != "YES"
+            or os.getenv("TASIA_SIMULATION_ONLY") != "0"
+            or os.getenv("TASIA_RESIDENT_ROLLOUT") != "1"):
+        raise ValueError("Grid settlement locked")
+
+
+async def gateway(v, action, **data):
+    write = action not in ("overview", "stats")
+    if write:
+        authorize(v)
+    cfg = profile(v)
+    url = httpx.URL(cfg["url"])
+    if (v.connector_url != cfg["url"] or url.scheme != "https" or not url.host
+            or url.userinfo or url.query or url.fragment):
+        raise ValueError("Connector URL must match server profile")
+    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(cfg["live_key" if write else "private_key"]))
+    nonce = uuid.uuid4().hex
+    body = json.dumps(dict(data, action=action, ts=int(time.time()), nonce=nonce)).encode()
+    signature = key.sign(b"tasia.grid.v2\n" + body).hex()
+    async with httpx.AsyncClient(timeout=25, trust_env=False, follow_redirects=False) as client:
+        response = await client.post(url, content=body, headers={
+            "Content-Type":"application/json", "X-Tasia-Signature":signature,
+        })
+    if response.status_code != 200:
+        raise ValueError("Wallet unavailable, insufficient funds or spending limit")
+    reply = response.json()
+    if reply.get("nonce") != nonce or not isinstance(reply.get("result"), dict):
+        raise ValueError("Invalid wallet reply")
+    return reply["result"]
+
+
+def preferences(uid, update=None):
+    with closing(sqlite3.connect(directory() / "preferences.sqlite", timeout=5)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS choices (avatar TEXT PRIMARY KEY, policy TEXT NOT NULL, "
+                   "daily INTEGER NOT NULL, monthly INTEGER NOT NULL, updated INTEGER NOT NULL)")
+        if update is not None:
+            db.execute("INSERT OR REPLACE INTO choices VALUES (?,?,?,?,?)",
+                       (uid, *update, int(time.time())))
+        return db.execute("SELECT policy,daily,monthly FROM choices WHERE avatar=?", (uid,)).fetchone() or ("",0,0)
+
+
+async def membership(v, user):
+    from open_webui.models.groups import Groups
+    groups = {g.id for g in await Groups.get_groups_by_member_id(user["id"])}
+    tier = "regular"
+    if user.get("role") == "admin":
+        tier = "admin"
+    else:
+        for name in ("lifetime","paid_sim","grant"):
+            if v.benefits[name].group and v.benefits[name].group in groups:
+                tier = name
+                break
+    return tier, v.benefits[tier], groups
+
+
+def allowed(model, benefit, groups):
+    return (model.enabled and (not model.group or model.group in groups)
+            and any(fnmatch.fnmatchcase(model.key, pattern) or fnmatch.fnmatchcase(model.id, pattern)
+                    for pattern in benefit.models))
+
+
+def revision(v, tier):
+    data = v.model_dump(mode="json", exclude={"previous_json","rules","discovery_minutes"})
+    data["tier"] = tier
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def cap(*values):
+    return min((v for v in values if v), default=0)
+
+
+def request_id(uid, model, metadata, request):
+    key = (metadata or {}).get("message_id")
+    if not key and request is not None:
+        key = request.headers.get("Idempotency-Key")
+    if not key:
+        raise ValueError("A message ID or Idempotency-Key is required for live usage")
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, model, key])))
+
+
+async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, metadata, request):
+    live = v.mode == "live"
+    pmax, cmax = v.prompt_limit, data["max_tokens"]
+    discount = 100 if benefit.unlimited else benefit.discount
+    rates = int(model.input*1000), int(model.output*1000)
+    policy, daily, monthly = await asyncio.to_thread(preferences, uid)
+    rid = request_id(uid, model.key, metadata, request) if live else str(uuid.uuid4())
+    ref = dict(avatar=uid, request_id=rid)
+    if live:
+        reservation = await gateway(v, "reserve", **ref, model=model.key, treasury=v.treasury,
+                      input_rate=rates[0], output_rate=rates[1], discount=discount,
+                      prompt_tokens=pmax, completion_tokens=cmax,
+                      daily_tokens=benefit.daily_tokens, monthly_tokens=benefit.monthly_tokens,
+                      minimum_balance=v.minimum_balance, consent=policy == revision(v,tier),
+                      daily_limit=cap(v.daily_limit,benefit.daily_limit,daily),
+                      monthly_limit=cap(v.monthly_limit,benefit.monthly_limit,monthly))
+        if reservation.get("duplicate"):
+            raise ValueError("Generation already reserved")
+    else:
+        snapshot = await gateway(v,"overview",avatar=uid)
+        d = max(0,benefit.daily_tokens-snapshot["d"])
+        m = max(0,benefit.monthly_tokens-snapshot["m"])
+        ceiling = quote(pmax,cmax,d,m,*rates,discount)[2]
+        if ceiling and snapshot["balance"] < v.minimum_balance+(ceiling+UNIT-1)//UNIT:
+            raise ValueError("Insufficient wallet funds")
+    try:
+        async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
+            response = await asyncio.wait_for(client.post(base+"/chat/completions",
+                                              json=data, headers=headers), timeout=180)
+            response.raise_for_status()
+            result = response.json()
+        answer = result["choices"][0]["message"]["content"]
+        p,c = result["usage"]["prompt_tokens"], result["usage"]["completion_tokens"]
+        if (type(p) is not int or type(c) is not int or not 0<p<=pmax or not 0<=c<=cmax
+                or not isinstance(answer,str) or not answer):
+            raise ValueError()
+    except BaseException as exc:
+        if live:
+            try:
+                await asyncio.shield(gateway(v,"refund",**ref))
+            except Exception:
+                raise ValueError(f"Refund pending reconciliation: {rid}") from None
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise ValueError("Provider failed; no charge") from None
+    if live:
+        for attempt in range(2):
+            try:
+                receipt = await gateway(v,"finish",**ref,prompt_tokens=p,completion_tokens=c)
+                if receipt["state"] != "paid":
+                    raise ValueError()
+                break
+            except Exception:
+                if attempt:
+                    raise ValueError(f"Check settlement before retrying: {rid}") from None
+    else:
+        fd,fm,micros = quote(p,c,d,m,*rates,discount)
+        receipt = {"balance":snapshot["balance"],"micros":micros,"charged":0,"free":fd+fm}
+    if emitter:
+        text = (f"{v.mode} · {p} in / {c} out · free {receipt.get('free',0)} · "
+                f"cost {v.currency}{receipt['micros']/UNIT:.6f} · debited {v.currency}{receipt['charged']} · "
+                f"balance {v.currency}{receipt['balance']}")
+        if receipt["balance"] <= v.low_balance:
+            text += " · Low balance"
+        try:
+            await emitter({"type":"status","data":{"description":text,"done":True}})
+        except Exception:
+            pass
+    return answer
