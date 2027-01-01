@@ -58,7 +58,8 @@ def main():
         page.goto(origin + "resident.html")
         loc = page.locator
         expect(loc("#notice")).to_contain_text("Low balance")
-        expect(loc("#equivalent")).to_contain_text("12.5 Sheepies")
+        expect(loc("#amount")).to_have_text("🐑 12.5 Sheepies")
+        expect(loc("#equivalent")).to_have_text("125,000 Doritos")
         expect(loc("#unitList")).to_contain_text("1 Agi = 1,000,000 Doritos")
         expect(loc("#billing")).to_contain_text("1 of 20")
         expect(loc("#billing")).to_contain_text("require your consent")
@@ -83,6 +84,7 @@ def main():
         loc("#mediaConsent").check()
         loc("#save").click()
         expect(loc("#amount")).to_have_text("Unavailable")
+        expect(loc("#equivalent")).to_be_empty()
         expect(loc("#day")).to_have_text("Unlimited")
         expect(loc("#history")).to_contain_text("No recent")
         assert saves == [dict(consent=True,media_consent=True, daily_limit=20, monthly_limit=0, revision="v1")]

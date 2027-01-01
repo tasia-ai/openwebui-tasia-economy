@@ -70,10 +70,11 @@ function render(data) {
     el.textContent = data.currency;
   });
   if (data.balance !== null && !Number.isSafeInteger(data.balance)) throw new Error();
-  write("amount", data.balance === null ? "Unavailable" :
-    `${data.balance.toLocaleString()} ${data.currency}`);
   const units = data.denominations || [];
-  write("equivalent", largerUnit(units, data.balance));
+  const base = data.balance === null ? "Unavailable" : `${data.balance.toLocaleString()} ${data.currency}`;
+  const primary = largerUnit(units, data.balance);
+  write("amount", primary || base);
+  write("equivalent", primary ? base : "");
   byId("unitGuide").hidden = !units.length;
   byId("unitList").replaceChildren(...units.map(u => {
     const line = document.createElement("div");
