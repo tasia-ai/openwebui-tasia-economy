@@ -239,7 +239,7 @@ def request_id(uid, model, metadata, request):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, model, key])))
 
 
-def completion(response, messages, live, tariff=None):
+def response_text(response):
     """Some compatible servers send SSE even when stream=false."""
     usage = None
     if response.headers.get("content-type","").split(";")[0].strip().lower() == "text/event-stream":
@@ -273,6 +273,11 @@ def completion(response, messages, live, tariff=None):
         usage = result.get("usage")
     if not isinstance(answer,str) or not answer.strip():
         raise ValueError("Empty provider response")
+    return answer,usage
+
+
+def completion(response, messages, live, tariff=None):
+    answer,usage=response_text(response)
     if tariff is not None:
         prompt,maximum = tariff
         return answer,prompt,tariff_tokens([answer],maximum),False

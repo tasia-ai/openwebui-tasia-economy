@@ -287,8 +287,15 @@ external callable. `system_status` and mask previews are not billable.
 Public file links can be viewed by anyone with the URL. Do not send sensitive
 content. A changed output format or unexpected file host requires review.
 
-In a managed text chat, start a user message with `!image ` and a prompt or
-`!song ` and an instrumental description. These explicit commands use WebUI's
+In a managed text chat, ask naturally, for example “Draw me a sunset” or
+“Narysuj mi kota”. Direct requests route to the image tool. For less explicit
+image-related messages the selected model can classify the current text as
+IMAGE or TEXT; this routing call is operator-funded and does not receive
+chat history. Only an exact positive classification triggers the tool.
+Natural-language generation in live mode also requires interactive approval.
+Attachments and background tasks do not trigger this automatic route.
+Alternatively, start a message with `!image ` and a prompt or `!song ` and
+an instrumental description. These explicit commands use WebUI's
 tool access checks and skip the text provider. They do not consume a free
 chat. The commands do not require native WebUI image generation or automatic
 LLM tool selection. Editing remains a tool operation. Calls made directly to

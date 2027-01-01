@@ -12,6 +12,36 @@ import tasia_media as media
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plain_image_requests(self):
+        for text in ("Draw me a sunset", "Could you please create an image of a puppy?",
+                     "Narysuj mi kota w kosmosie", "Zrób mi obrazek z zamkiem", "Namaluj las",
+                     "Please generate a realistic portrait of a fox", "Dibuja un castillo"):
+            self.assertTrue(media.image_candidate(text),text)
+            self.assertTrue(await media.wants_image(None,text),text)
+        for text in ("How do I draw a cat?", "Do not draw a puppy", "Napisz prompt do obrazka",
+                     "Translate ‘draw me a sunset’", "Draw a conclusion", "Hello!"):
+            self.assertFalse(media.image_candidate(text),text)
+
+    async def test_ambiguous_request_requires_positive_label(self):
+        import httpx
+        model=SimpleNamespace(provider="MAIN",id="fixture")
+        for label in ("IMAGE","TEXT","IMAGE and more",""):
+            response=httpx.Response(200,request=httpx.Request("POST","https://fixture.invalid"),
+                                    json={"choices":[{"message":{"content":label}}]})
+            with patch("tasia_economy.connection",return_value=("https://fixture.invalid",{})), \
+                 patch.object(httpx.AsyncClient,"post",return_value=response):
+                self.assertEqual(await media.wants_image(model,"A portrait of a fox, please"),label=="IMAGE")
+
+    async def test_managed_route_uses_only_original_user_text(self):
+        module=SimpleNamespace(pipe=AsyncMock(return_value="text"))
+        with patch.dict(os.environ,TASIA_PROXY_SERVER="fixture"), \
+             patch.object(media,"proxy_command",return_value="picture") as call:
+            for meta,expected in [({}, "picture"),({"task":"title"},"text"),({"files":[{}]},"text"),
+                                  ({"user_message":{"role":"user","content":"Hello"}},"text")]:
+                fn=media.media_pipe(module,"tasia_economy",{},meta)
+                self.assertEqual(await fn(body={"messages":[{"role":"user","content":"Draw me a sunset"}]}),expected)
+            call.assert_awaited_once()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
