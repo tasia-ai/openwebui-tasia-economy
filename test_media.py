@@ -12,6 +12,70 @@ import tasia_media as media
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
+    def test_select_renderer(self):
+        examples=[
+            ("Draw a lighthouse using Flux 9B","Draw a lighthouse","flux2-klein-9b"),
+            ("Use Qwen Image to draw a lighthouse","draw a lighthouse","qwen-image-2.1-uc"),
+            ("Narysuj kota w modelu Z-Image","Narysuj kota","z-image"),
+            ("a mountain using Flux Mood","a mountain","flux2-klein-4b-mood"),
+            ("Draw a dog using OpenAI","Draw a dog","gpt-image-2"),
+            ("Draw a dog using external model vendor/art","Draw a dog","vendor/art"),
+            ("Use Flux 4B: a mountain","a mountain","flux2-klein-4b")]
+        for text,prompt,model in examples:
+            self.assertEqual(media.image_params(text),dict(prompt=prompt,model=model))
+        self.assertEqual(media.image_params("a face with mood lighting"),{"prompt":"a face with mood lighting"})
+        self.assertEqual(media.image_params("Draw a fox"),{"prompt":"Draw a fox"})
+        for args in [("test using Qwen with Flux 4B",),("   ",)]:
+            with self.assertRaises(ValueError):
+                media.image_params(*args)
+
+    async def test_chat_selection(self):
+        for text in ("give me list of models","Give me a list of models.","List image models","Show me available models"):
+            self.assertEqual(media.model_request(text),"list")
+        self.assertIsNone(media.model_request("Explain how to switch model to Qwen"))
+        with patch.object(media,"external_catalog",return_value=("base",{},{"nano-banana-pro"})):
+            self.assertIn("nano-banana-pro",await media.select_image("u","chat","list"))
+            for text,key in [("switch model to Flux 9B","flux2-klein-9b"),
+                             ("Switch image model to Nano Banana Pro","nano-banana-pro"),
+                             ("Switch model to unknown","nano-banana-pro"),
+                             ("Switch model to GPT Image 2","nano-banana-pro"),
+                             ("Switch back to local",None)]:
+                await media.select_image("u","chat",media.model_request(text))
+                self.assertEqual(media.renderer("u","chat"),key)
+                self.assertIsNone(media.renderer("u","other"))
+                self.assertIsNone(media.renderer("other","chat"))
+
+    async def test_external_access(self):
+        import httpx
+        url="http://host.docker.internal:8088/v1"
+        params=media.image_params("Draw a fox using Nano Banana Pro")
+        result=httpx.Response(200,request=httpx.Request("POST",url),json={"data":[{"b64_json":"fixture"}]})
+        with patch.object(media,"external_catalog",return_value=(url,{},{"nano-banana-pro"})), \
+             patch.object(media,"confirm_image",return_value=False) as confirm, \
+             patch.object(httpx.AsyncClient,"post",return_value=result) as post, \
+             patch.object(media,"save_image",return_value="/api/v1/files/test/content"):
+            await media.external_image(None,None,{},params)
+            post.assert_not_called()
+            confirm.return_value=True
+            await media.external_image(None,None,{},params)
+            post.assert_awaited_once_with(url+"/images/generations",json={
+                "model":"nano-banana-pro","prompt":"Draw a fox","n":1,"response_format":"b64_json"})
+        self.assertEqual(grid.usage_report()["media"][0]["tokens"],150000)
+
+    async def test_mcp_image_meter(self):
+        other=AsyncMock()
+        fn=self.proxy("generate_image",other)
+        params=media.image_params("Draw a fox with Flux 9B")
+        with patch.object(media,"mcp_call") as render, \
+             patch.object(media,"save_mcp_image",return_value="/api/v1/files/test/content"):
+            await fn.tasia_mcp_image(params)
+            self.assertEqual(render.await_args.args[3],dict(prompt="Draw a fox",model="flux2-klein-9b"))
+            render.side_effect=ValueError("offline")
+            with self.assertRaises(ValueError):
+                await fn.tasia_mcp_image(params)
+        other.assert_not_called()
+        self.assertEqual(grid.usage_report()["media"],[dict(kind="image",items=1,tokens=150000)])
+
     async def test_plain_image_requests(self):
         for text in ("Draw me a sunset", "Could you please create an image of a puppy?",
                      "Narysuj mi kota w kosmosie", "Zrób mi obrazek z zamkiem", "Namaluj las",
@@ -93,7 +157,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                                      TASIA_PROXY_FILES="https://media.invalid/files"))
         path=media.PROXY_TOOLS[op][1]
         server=dict(url=base+"/openapi.json",openapi={"paths":{path:{"post":{"operationId":op}}}})
-        conn=dict(url=server["url"],type="openapi",config=dict(enable=True))
+        conn=dict(url=server["url"],key="fixture",type="openapi",config=dict(enable=True))
         return media.proxy_tool(fn,{},None,{"message_id":"fixture"},"fixture",op,server,conn)
 
     async def test_external_proxy_links_and_failures(self):

@@ -25,6 +25,219 @@ PROXY_TOOLS = {
     "generate_music": ("song","/v1/music/generations"),
 }
 
+IMAGE_MODELS = {
+    "flux2-klein-4b": ("flux 4b","flux 2 klein 4b","klein 4b","fast flux","flux"),
+    "flux2-klein-4b-mood": ("flux mood","klein mood","flux 4b mood"),
+    "flux2-klein-9b": ("flux 9b","flux 2 klein 9b","klein 9b","detailed flux"),
+    "qwen-image-2.1-uc": ("qwen","qwen image","qwen 2.1","qwen image 2.1","local qwen"),
+    "z-image": ("z image","z-image turbo","zimage","zimage turbo"),
+    "flux-2-klein-9b-q3_k": (),
+    "flux-2-klein-9b-merged3-q4_k_s": (),
+    "flux-2-klein-9b-merged4-head-q4_k_s": (),
+}
+EXTERNAL_IDS = """
+gpt-image-2-5-flare gpt-image-2-5-sunburst muse-image gpt-image-2-6-flare
+gpt-image-2-6-sunburst gpt-image-2 grok-imagine qwen-image seedream-4
+seedream-5-5 nano-banana-2-1 ideogram-4-6 mai-image-2-7-flash seedream-5-flash
+recraft-v4-1-flash nano-banana-3 gpt-image-1-5 nano-banana nano-banana-2
+nano-banana-pro imagen-4 imagen-3 seedream-5 seedream-4-5 flux-2-pro flux-2-max
+flux-fast flux-schnell flux-3-klein p-image hidream-l1-fast ideogram-v3
+wan-image-pro p-image-ideogram
+""".split()
+EXTERNAL_MODELS = {key:(key.replace("-"," "),) for key in EXTERNAL_IDS
+                   if key not in ("qwen-image","z-image-turbo")}
+EXTERNAL_MODELS["gpt-image-2"]+=("openai","openai image","gpt image","openai gpt image 2")
+EXTERNAL_MODELS["gpt-image-1-5"]+=("gpt image 1.5",)
+EXTERNAL_MODELS["grok-imagine"]+=("grok",)
+IMAGE_ALIASES = {alias:key for key,names in (IMAGE_MODELS|EXTERNAL_MODELS).items() for alias in (key,*names)}
+MODEL_NAME = "|".join(re.escape(s) for s in sorted(IMAGE_ALIASES,key=len,reverse=True))
+MODEL_DIRECTIVE = re.compile(
+    rf"(?<!\w)(?:using|with|use|via|użyj|uzyj|używając|modelem|za pomocą|w modelu|w)\s+"
+    rf"(?:(?:the|model|modelu)\s+)*(?P<name>{MODEL_NAME})(?:\s+model)?(?=[\s,:;!?]|\.(?:\s|$)|$)",re.I)
+EXTERNAL_DIRECTIVE = re.compile(
+    r"\b(?:use|using|with|via|użyj|uzyj|w modelu)\s+(?:external model|zewnętrznego modelu)\s+"
+    r"(?P<name>[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119})(?=[\s,:;!?]|$)",re.I)
+
+
+def image_params(prompt):
+    """Only explicit selectors may change the renderer; never infer one from subject matter."""
+    names=[]
+    def external(match):
+        name=match["name"].rstrip(".")
+        if name.lower() in IMAGE_MODELS:
+            raise ValueError("That renderer is local, not external.")
+        names.append(name)
+        return " "
+    def select(match):
+        names.append(IMAGE_ALIASES[match["name"].lower()])
+        return " "
+    prompt=EXTERNAL_DIRECTIVE.sub(external,prompt)
+    prompt=MODEL_DIRECTIVE.sub(select,prompt)
+    if len(set(names))>1:
+        raise ValueError("Choose just one image model per request.")
+    if names:
+        prompt=re.sub(r"^(?:to|and|żeby)\s+","",prompt.strip(" \t\n,:;"),flags=re.I)
+        prompt=re.sub(r" +([.?!,])",r"\1",prompt).strip()
+    if not prompt.strip() or len(prompt)>2000:
+        raise ValueError("Provide an image description of 1–2,000 characters.")
+    params={"prompt":prompt.strip()}
+    if names:
+        params["model"]=names[0]
+    return params
+
+
+async def external_catalog():
+    from tasia_economy import connection
+    base,headers=await connection("MAIN")
+    if base!="http://host.docker.internal:8088/v1":
+        raise ValueError("External image model unavailable. No image generated.")
+    async with httpx.AsyncClient(headers=headers,trust_env=False,timeout=10) as client:
+        catalog=await client.get(base+"/images/models")
+        catalog.raise_for_status()
+        ids={row["id"] for row in catalog.json()["data"] if row.get("id") in EXTERNAL_IDS}
+    return base,headers,ids
+
+
+def model_request(text):
+    text=" ".join(text.lower().strip(" \n\t.!?").split())
+    text=re.sub(r"^(?:(?:please|can you|could you|proszę|prosze) )+","",text)
+    if re.fullmatch(r"(?:(?:give|show|tell) me |show |list |what are |which )?(?:(?:a |the )?list of )?"
+                    r"(?:(?:the|all|available|supported|image|generation|drawing|art) )*models(?: are available| can i use)?"
+                    r"|(?:pokaż|pokaz|podaj|daj)(?: mi)? (?:listę |liste )?model(?:i|e)(?: obrazów| do obrazów)?",text):
+        return "list"
+    match=re.fullmatch(r"(?:(?:switch|change|set)(?: back)?(?: (?:the |my )?(?:image )?model)? to|"
+                       r"(?:zmień|zmien|przełącz|przelacz)(?: model)? na) (.{1,90})",text)
+    if match:
+        return match[1]
+    return None
+
+
+def renderer(uid,chat,choice=None):
+    if not chat:
+        return None
+    with usage_db() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS image_choice (
+            owner TEXT NOT NULL, chat TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(owner,chat))""")
+        if choice=="":
+            db.execute("DELETE FROM image_choice WHERE owner=? AND chat=?",(uid,chat))
+        elif choice:
+            db.execute("INSERT OR REPLACE INTO image_choice VALUES(?,?,?)",(uid,chat,choice))
+        row=db.execute("SELECT model FROM image_choice WHERE owner=? AND chat=?",(uid,chat)).fetchone()
+        return row[0] if row else None
+
+
+async def select_image(uid,chat,choice):
+    default="local Qwen Image 2.1 (default)"
+    if choice=="list":
+        current=await asyncio.to_thread(renderer,uid,chat)
+        try:
+            _,_,available=await external_catalog()
+            remote=", ".join(f"`{key}`" for key in sorted(available)) or "None available"
+        except Exception:
+            remote="Catalog currently unavailable"
+        return (f"**Image model in this chat:** {current or default}\n\n"
+                f"**Local:** {', '.join(f'`{key}`' for key in IMAGE_MODELS)}\n\n"
+                f"**External (confirmation required):** {remote}\n\n"
+                "Say “Switch model to Flux 9B” or “Switch back to local”. Your text model stays the same.")
+    if not chat:
+        return "Open a chat to save an image model choice."
+    if choice in ("local","default","local default","lokalny","domyślny","domyslny"):
+        model=""
+    else:
+        model=IMAGE_ALIASES.get(choice,choice)
+        if model not in IMAGE_MODELS:
+            if model not in EXTERNAL_IDS:
+                return "Unknown image model. Say “List image models” for choices. Nothing changed."
+            try:
+                _,_,available=await external_catalog()
+            except Exception:
+                available=set()
+            if model not in available:
+                return "That external image model is unavailable. Nothing changed."
+    await asyncio.to_thread(renderer,uid,chat,model)
+    note=" External requests require confirmation." if model in EXTERNAL_IDS else ""
+    return f"Image model for this chat: **{model or default}**.{note}"
+
+
+async def external_image(user,request,metadata,params):
+    base,headers,available=await external_catalog()
+    if params["model"] not in available:
+        raise ValueError("External image model unavailable. No image generated.")
+    if not await confirm_image(metadata,"external_image_generation",params):
+        return "Generation cancelled. No charge."
+    async def render():
+        async with httpx.AsyncClient(headers=headers,trust_env=False,timeout=600) as client:
+            response=await client.post(base+"/images/generations",json={**params,"n":1,"response_format":"b64_json"})
+            response.raise_for_status()
+            items=response.json().get("data")
+            if not isinstance(items,list) or len(items)!=1 or not isinstance(items[0],dict):
+                raise ValueError("Invalid image response.")
+            return await save_image(items[0].get("b64_json"),request,metadata,user)
+    url=await metered_image(await actor(user),metadata,request,render,"MAIN images")
+    return f"![image]({url})"
+
+
+async def confirm_image(metadata,operation,params,call_id=None):
+    if not metadata or not all(metadata.get(k) for k in ("user_id","session_id","chat_id","message_id")):
+        raise ValueError("Confirm media generation from an interactive chat.")
+    from open_webui.socket.main import get_event_call
+    confirm=await get_event_call(metadata)
+    return await confirm({"type":"confirmation","data":{"tool_call":{
+        "id":call_id or str(uuid.uuid4()),"name":operation,"arguments":params}}}) is True
+
+
+async def mcp_call(origin,key,operation,params):
+    from open_webui.utils.mcp.client import Client,streamable_http_client,httpx2
+    # Local Qwen can exceed WebUI's default five-minute HTTP read timeout.
+    async with httpx2.AsyncClient(headers={"Authorization":"Bearer "+key},
+                                  timeout=httpx2.Timeout(30,read=1860)) as http:
+        transport=streamable_http_client(origin+"/mcp",http_client=http,max_sse_event_size=None)
+        async with Client(transport,read_timeout_seconds=30) as client:
+            result=await client.call_tool(operation,params,read_timeout_seconds=1830)
+            return result.model_dump(mode="json",by_alias=True,exclude_none=True)
+
+
+async def metered_image(who,metadata,request,render,channel):
+    hold=await who.reserve("image",1,metadata,request) if isinstance(who,Billing) else None
+    url=await generate(hold,render,lambda value:int(bool(value)))
+    if not hold:
+        await observe(who,"image",channel,url)
+    return url
+
+
+async def save_mcp_image(raw,request,metadata,user):
+    images=[item for item in raw.get("content",[]) if item.get("type")=="image"]
+    if raw.get("isError") or len(images)!=1 or images[0].get("mimeType")!="image/png":
+        raise ValueError("MCP did not return one PNG image.")
+    return await save_image(images[0].get("data"),request,metadata,user)
+
+
+async def save_image(data,request,metadata,user):
+    from open_webui.utils.files import get_image_url_from_base64
+    formats={"iVBORw0KGgo":"png","/9j/":"jpeg","UklGR":"webp"}
+    if not isinstance(data,str) or len(data)>32*1024**2:
+        raise ValueError("Invalid image data.")
+    fmt=next((v for k,v in formats.items() if data.startswith(k)),None)
+    if not fmt:
+        raise ValueError("Unsupported image data.")
+    ids={k:metadata[k] for k in ("chat_id","message_id") if (metadata or {}).get(k)}
+    url=await get_image_url_from_base64(request,f"data:image/{fmt};base64,"+data,ids,user)
+    if not url or not str(url).startswith("/api/v1/files/"):
+        raise ValueError("Could not save the image.")
+    return str(url)
+
+
+async def resolve_proxy(user,request,metadata,operation):
+    from open_webui.utils.tools import get_tools
+    server=os.getenv("TASIA_PROXY_SERVER")
+    if not server:
+        raise ValueError("Tasia Proxy is not configured.")
+    tools=await get_tools(request,["server:"+server],user,{"__metadata__":metadata})
+    fn=tools.get(operation,{}).get("callable")
+    if getattr(fn,"tasia_proxy_operation",None)!=operation:
+        raise ValueError("Tasia Proxy tool is unavailable or access was denied.")
+    return tools[operation]
+
 
 def proxy_output(value,operation):
     """Only accept Tasia proxy's structured success link, never chat text or mask previews."""
@@ -51,8 +264,7 @@ def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
     if not target or str(server_id)!=target or operation not in PROXY_TOOLS:
         return fn
     kind,path=PROXY_TOOLS[operation]
-    @wraps(fn)
-    async def tracked(**params):
+    async def dispatch(params,via_mcp):
         origin=os.getenv("TASIA_PROXY_ORIGIN","").rstrip("/")
         urls={origin,origin+"/openapi.json"}
         spec=server.get("openapi",{}).get("paths",{})
@@ -63,6 +275,13 @@ def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
                 or routes!=[(path,"post")]):
             raise ValueError("Media server configuration changed")
         who=await actor(user)
+        if via_mcp:
+            if operation!="generate_image" or not connection.get("key"):
+                raise ValueError("MCP image tool unavailable.")
+            async def render():
+                raw=await mcp_call(origin,connection["key"],operation,params)
+                return await save_mcp_image(raw,request,metadata,user)
+            return await metered_image(who,metadata,request,render,"Tasia MCP")
         if operation=="edit_image" and params.get("preview_mask") is True:
             return await fn(**params)
         hold=await who.reserve(kind,1,metadata,request) if isinstance(who,Billing) else None
@@ -71,7 +290,12 @@ def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
         if not hold and output:
             await observe(who,kind,"Tasia Proxy",output)
         return value
+    @wraps(fn)
+    async def tracked(**params):
+        return await dispatch(params,False)
     tracked.tasia_proxy_operation=operation
+    if operation=="generate_image":
+        tracked.tasia_mcp_image=lambda params:dispatch(params,True)
     return tracked
 
 
@@ -132,7 +356,6 @@ async def wants_image(model,text):
 
 async def proxy_command(module,user,request,metadata,body,operation,prompt,natural=False):
     """Resolve the actual OpenAPI tool through WebUI ACLs."""
-    from open_webui.utils.tools import get_tools
     from open_webui.utils.tool_permissions import requires_tool_approval
     from tasia_economy import catalog
     v=module.valves
@@ -140,27 +363,33 @@ async def proxy_command(module,user,request,metadata,body,operation,prompt,natur
     if (v.engine!="grid" or v.mode not in ("simulate","live") or not v.require_uuid_subject
             or os.getenv("TASIA_RESIDENT_ROLLOUT")!="1" or identity.get("role") not in ("admin","user")):
         raise ValueError("Resident media unavailable")
-    avatar(v,identity)
+    uid=avatar(v,identity)
     _,benefit,groups=await grid.membership(v,identity)
     model=catalog(v.models_json)[body["model"].split(".",1)[1]]
     if not grid.allowed(model,benefit,groups) or not 1<=len(prompt)<=2000:
         raise ValueError("Check model access and use a description of 1–2,000 characters.")
-    if natural and not await wants_image(model,prompt):
+    chat=(metadata or {}).get("chat_id")
+    if operation=="select_image":
+        await resolve_proxy(user,request,metadata,"generate_image")
+        return await select_image(uid,chat,prompt)
+    params={"description":prompt,"instrumental":True} if operation=="generate_music" else image_params(prompt)
+    if natural and not await wants_image(model,params["prompt"]):
         return None
-    tools=await get_tools(request,["server:"+os.environ["TASIA_PROXY_SERVER"]],user,{"__metadata__":metadata})
-    fn=tools.get(operation,{}).get("callable")
-    if getattr(fn,"tasia_proxy_operation",None)!=operation:
-        raise ValueError("Tasia Proxy tool is unavailable or access was denied.")
-    params={"description":prompt,"instrumental":True} if operation=="generate_music" else {"prompt":prompt}
+    tool=await resolve_proxy(user,request,metadata,operation)
+    if operation=="generate_image" and "model" not in params and chat:
+        selected=await asyncio.to_thread(renderer,uid,chat)
+        if selected:
+            params["model"]=selected
+    if "model" in params and params["model"] not in IMAGE_MODELS:
+        return await external_image(user,request,metadata,params)
+    fn=tool["callable"]
     call={"name":operation,"call_id":str(uuid.uuid4())}
-    if (natural and v.mode=="live") or await requires_tool_approval(body,metadata or {},call,tools[operation],params):
-        if not metadata or not all(metadata.get(k) for k in ("user_id","session_id","chat_id","message_id")):
-            raise ValueError("Confirm media generation from an interactive chat.")
-        from open_webui.socket.main import get_event_call
-        confirm=await get_event_call(metadata)
-        if await confirm({"type":"confirmation","data":{"tool_call":{
-                "id":call["call_id"],"name":operation,"arguments":params}}}) is not True:
+    if (natural and v.mode=="live") or await requires_tool_approval(body,metadata or {},call,tool,params):
+        if not await confirm_image(metadata,operation,params,call["call_id"]):
             return "Generation cancelled. No charge."
+    if operation=="generate_image":
+        url=await fn.tasia_mcp_image(params)
+        return f"![image]({url})"
     value=await fn(**params)
     url=proxy_output(value,operation)
     if not url:
@@ -472,6 +701,9 @@ def media_pipe(module,pipe_id,user,metadata=None,request=None):
                 text=text[0].get("text")
             if (not any((metadata or {}).get(k) for k in ("task","subagent","internal","automation_id","tool_approval_resume"))
                     and last.get("role")=="user" and isinstance(text,str)):
+                choice=model_request(text) if len(text)<200 and original.get("role","user")=="user" else None
+                if choice and not (metadata or {}).get("files"):
+                    return await proxy_command(module,user,request,metadata,body,"select_image",choice)
                 match=re.fullmatch(r"!(image|song)\s+(.+)",text.strip(),re.DOTALL|re.I)
                 if match:
                     op="generate_music" if match[1].lower()=="song" else "generate_image"

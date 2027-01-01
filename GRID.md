@@ -270,7 +270,7 @@ separately. No framing or hidden reasoning. Reserve exact input plus maximum
 output. Out-of-bounds replies are rejected and refunded. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
-## Tasia Proxy OpenAPI tools
+## Tasia Proxy MCP and OpenAPI tools
 
 Use the existing Open WebUI external OpenAPI connection to Tasia Proxy
 (`mcp_server.py`). Set these WebUI environment variables and recreate WebUI:
@@ -282,6 +282,33 @@ Use the existing Open WebUI external OpenAPI connection to Tasia Proxy
 Credentials stay in the WebUI connection. Keep the generation endpoint on a
 trusted network or use HTTPS. The overlay matches the configured server,
 origin, POST route and operation ID, not arbitrary tools with similar names.
+For managed chat image generation, the authorized connection supplies the
+credential for the same origin's `/mcp` endpoint. `generate_image` returns
+PNG data, which WebUI stores as a user file before settlement. An MCP error
+does not retry generation over OpenAPI. Direct OpenAPI tool calls retain
+their URL-based response handling.
+
+Leave the renderer unspecified to use the proxy default (local Qwen Image
+2.1 on this installation). An inline override lasts one request: “Draw a lighthouse
+using Flux 9B”, “Narysuj kota w modelu Z-Image”, or “Use Flux Mood to draw
+a forest”. The text model does not change.
+
+“Give me a list of models” shows local image renderers, the chat's current
+selection and available external IDs. “Switch model to Nano Banana Pro”
+persists the choice by verified avatar and chat ID in `image_choice` in
+the private SQLite database. “Switch back to local” removes it. No prompts
+are stored there. Listing and switching do not generate media or spend a chat.
+
+External generation requires interactive confirmation on every request.
+MAIN must map to `http://host.docker.internal:8088/v1`. The supported
+external IDs are intersected with `/images/models` before dispatch.
+`/images/generations` receives only the current prompt, model ID, `n=1`
+and `response_format=b64_json`. A URL-only response is not fetched or
+billed. Unavailable models do not silently fall back. The two colliding
+names `qwen-image` and `z-image-turbo` are external IDs; use “Qwen” or
+“Z-Image” for local models, or “using external model z-image-turbo” to
+explicitly disambiguate.
+
 It wraps `generate_image`, `edit_image` and `generate_music` once at the
 external callable. `system_status` and mask previews are not billable.
 Public file links can be viewed by anyone with the URL. Do not send sensitive
