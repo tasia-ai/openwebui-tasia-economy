@@ -44,12 +44,17 @@ for handler in ("image_generations","image_edits"):
     marker = f"async def {handler}("
     replace_once("routers/images.py",marker,"from tasia_media import image_outputs\n@image_outputs\n"+marker)
 replace_once("functions.py","    pipe = function_module.pipe\n",
-             "    from tasia_media import media_pipe\n    pipe = media_pipe(function_module, pipe_id, user)\n")
+             "    from tasia_media import media_pipe\n    pipe = media_pipe(function_module, pipe_id, user, metadata, request)\n")
 marker = "                tool_function = getattr(module, function_name)"
 replace_once("utils/tools.py",marker,
              marker+"\n                if tool_id == 'comfyui_ace_step_music_gen' and function_name == 'generate_song':\n"
              "                    from tasia_media import song_tool\n"
-             "                    tool_function = song_tool(tool_function, user)")
+             "                    tool_function = song_tool(tool_function, user, extra_params.get('__metadata__'))")
+replace_once("utils/middleware.py","            result = await function(**params)\n",
+             "            from tasia_media import tool_call as media_call\n"
+             "            media_token = media_call.set(str(tool_call.get('call_id') or ''))\n"
+             "            try:\n                result = await function(**params)\n"
+             "            finally:\n                media_call.reset(media_token)\n")
 main = Path("open_webui/main.py")
 marker = "app.include_router(functions.router,"
 text = main.read_text()

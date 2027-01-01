@@ -38,7 +38,10 @@
       <section>
         <h2>Spending controls</h2>
         <form id="preferences" autocomplete="off">
-          <label class="check"><input type="checkbox" id="consent" aria-describedby="rules"> I agree to wallet charges for paid model usage.</label>
+          <label class="check"><input type="checkbox" id="consent" aria-describedby="rules"> I agree to wallet charges for paid text chats.</label>
+          <div id="mediaControls" hidden>
+            <label class="check"><input type="checkbox" id="mediaConsent"><span id="mediaTerms"></span></label>
+          </div>
           <p id="rules">Clear this box and save to withdraw consent for future paid usage. Enter whole <span class="currency"></span> amounts. Zero means no personal cap. Account limits still apply.</p>
           <div class="fields">
             <label>Daily limit<input id="daily" inputmode="numeric" pattern="[0-9]+" required aria-describedby="rules"></label>

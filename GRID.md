@@ -268,7 +268,33 @@ sum `cl100k_base.encode_ordinary` lengths separately for all text messages
 sent (including system text and history), and count returned answer text
 separately. No framing or hidden reasoning. Reserve exact input plus maximum
 output. Out-of-bounds replies are rejected and refunded. Images and songs
-remain separate reporting events; this plan does not debit media fees.
+do not use the 20 free chats and require the separate media policy below.
+
+## Live media tool billing
+
+Set `TASIA_MEDIA_RATE` in WebUI and `media_rate` (integer) on the grid to
+the same number of currency micros per equivalent. `750` corresponds to
+I$0.75/1,000 or I$112.50 per successful output before benefits. The rate
+is independent of the model catalog. Zero disables paid media. These
+settings cannot activate live mode. Residents must opt in separately for
+media on the wallet dashboard; price changes invalidate consent. Spending
+limits, discounts and token allowances are shared with text. Whole-unit
+holds round up; fractional charges carry forward in the ledger.
+
+The overlay wraps WebUI image generation and edits, GPT Image, the ACE
+Step `generate_song` tool and the Tasia Music submission/status pipe. Each
+successful image or song settles 150,000 output units (`@image`, `@song`).
+Reserve 1–10 images or one song before dispatch. Direct API callers must
+supply a stable `Idempotency-Key` if no message or tool-call ID exists.
+Live requests lacking attribution or a stable ID fail closed. Empty/failed
+generations are voided, partial batches settle only completed images, and
+settlement retries reuse the original reservation. Tasia Music tracks
+opaque job IDs and ownership in `billed_song` until completion or the
+15-minute hold deadline. Timed-out holds are refunded, never recharged.
+Keep maintenance running; do not switch tariffs or modes with open holds.
+The hooks do not enable disabled image backends, grant tools, implement
+model tool selection or bypass native model restrictions. Validate each
+permitted provider's return format before allowing real charges.
 
 ## Optional free text preview
 

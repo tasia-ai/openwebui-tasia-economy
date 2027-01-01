@@ -4,6 +4,9 @@ No external database targets, MoneyD settings or viewer connections. Each suite
 gets a new container. The fake DB implements Native.journal's MoneyD interface.
 """
 import os
+import asyncio
+import tempfile
+from types import SimpleNamespace
 import secrets
 import subprocess
 import sys
@@ -154,6 +157,68 @@ class GridTests(unittest.TestCase):
         self.assertEqual(len(self.sql("SELECT UUID FROM transactions")), journal_count)
         held = self.sql("SELECT COALESCE(SUM(held),0) AS h FROM tasia_holds WHERE state='held'")
         self.assertEqual(held[0]["h"], escrow)
+
+    def test_tool_to_ledger(self):
+        import grid_client as grid
+        import tasia_media as media
+        from tasia_economy import Pipe
+        from grid_worker import dispatch
+        self.config.update(chat_plan=CHAT_PLAN,media_rate=750)
+        self.sql("UPDATE balances SET balance=500 WHERE `user`=%s",(self.uid,))
+        v=Pipe.Valves(engine="grid",mode="live",treasury=self.bank,require_uuid_subject=True)
+        async def local(config,action,**kw):
+            return dispatch(self.ledger,dict(action=action,**kw))
+        async def song():
+            return "🎵 Song 'fixture' generated successfully!\n\n**Download:** [fixture](file)"
+        @media.image_outputs
+        async def images(request,form_data,metadata,user):
+            return [{"id":"generated-fixture"}]
+        async def exercise():
+            await images(None,SimpleNamespace(n=2),{"message_id":"batch"},{})
+            tool=media.song_tool(song,{},{"message_id":"music"})
+            await tool()
+            with self.assertRaises(ValueError):
+                await tool()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,TASIA_PRIVATE_DIR=tmp,
+                TASIA_CHAT_PLAN=CHAT_PLAN,TASIA_MEDIA_RATE="750",TASIA_ALLOW_LIVE="YES",TASIA_RESIDENT_ROLLOUT="1"), \
+                patch.object(media,"actor",return_value=media.Billing(v,self.uid,{})), \
+                patch.object(grid,"membership",return_value=("regular",v.benefits["regular"],set())), \
+                patch.object(grid,"gateway",side_effect=local):
+            grid.preferences(self.uid,("",0,0,grid.revision(v,"regular")))
+            asyncio.run(exercise())
+        self.assertEqual(self.ledger.stats()["summary"],dict(tokens=300000,charged=225,calls=2))
+        self.assertEqual(self.ledger.overview(self.uid)["balance"],275)
+        self.assertEqual(self.ledger.overview(self.bank)["balance"],227)
+        self.assertEqual(self.ledger.overview(self.esc)["balance"],0)
+
+    def test_media_partial_batch_consent_and_chat_isolation(self):
+        self.config.update(chat_plan=CHAT_PLAN,media_rate=750)
+        self.sql("UPDATE balances SET balance=500 WHERE `user`=%s",(self.uid,))
+        q=self.request(chat_plan=CHAT_PLAN,model="@image",prompt_tokens=0,completion_tokens=300000,
+                       input_rate=0,output_rate=750)
+        for invalid in [dict(consent=False),dict(daily_limit=224),dict(output_rate=1),
+                        dict(completion_tokens=1),dict(model="@song")]:
+            with self.assertRaises(ValueError):
+                self.ledger.reserve(q|invalid)
+        reservation=self.ledger.reserve(q)
+        self.assertEqual(reservation["held"],225)
+        self.assertFalse(reservation["free_chat"])
+        self.assertEqual(self.ledger.overview(self.uid)["pending_today"],0)
+        with self.assertRaises(ValueError):
+            self.ledger.finish(self.uid,q["request_id"],(0,123))
+        image=self.ledger.finish(self.uid,q["request_id"],(0,150000))
+        self.assertEqual((image["charged"],image["balance"]),(112,388))
+        song=q|dict(model="@song",completion_tokens=150000,request_id=new_id())
+        self.assertEqual(self.ledger.reserve(song)["held"],113)
+        paid=self.ledger.finish(self.uid,song["request_id"],(0,150000))
+        self.assertEqual((paid["charged"],paid["balance"]),(113,275))
+        self.ledger.finish(self.uid,song["request_id"],(0,150000))
+        failed=song|dict(request_id=new_id())
+        self.ledger.reserve(failed)
+        self.assertEqual(self.ledger.finish(self.uid,failed["request_id"])["balance"],275)
+        self.assertEqual(self.ledger.overview(self.uid)["completed_today"],0)
+        self.assertTrue(self.ledger.reserve(self.request(chat_plan=CHAT_PLAN,consent=False))["free_chat"])
+        self.assertEqual(self.ledger.stats()["summary"],dict(tokens=300000,charged=225,calls=2))
 
     def test_twenty_free_then_paid(self):
         self.config["chat_plan"]=CHAT_PLAN

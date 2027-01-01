@@ -13,9 +13,7 @@ import httpx
 import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from grid_ledger import quote, UNIT, CHAT_PLAN, FREE_CHATS
-
-MEDIA_TOKENS = 150_000
+from grid_ledger import quote, UNIT, CHAT_PLAN, FREE_CHATS, MEDIA_TOKENS
 
 
 def directory():
@@ -60,13 +58,18 @@ async def gateway(v, action, **data):
     return reply["result"]
 
 
-def preferences(uid, update=None):
+def preferences(uid, update=None, media=False):
     with closing(sqlite3.connect(directory() / "preferences.sqlite", timeout=5)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS choices (avatar TEXT PRIMARY KEY, policy TEXT NOT NULL, "
                    "daily INTEGER NOT NULL, monthly INTEGER NOT NULL, updated INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS media_optin (avatar TEXT PRIMARY KEY, policy TEXT NOT NULL)")
         if update is not None:
             db.execute("INSERT OR REPLACE INTO choices VALUES (?,?,?,?,?)",
-                       (uid, *update, int(time.time())))
+                       (uid, *update[:3], int(time.time())))
+            db.execute("INSERT OR REPLACE INTO media_optin VALUES (?,?)",(uid,update[3] if len(update)>3 else ""))
+        if media:
+            return db.execute("SELECT m.policy,c.daily,c.monthly FROM choices c JOIN media_optin m USING(avatar) "
+                              "WHERE c.avatar=?",(uid,)).fetchone() or ("",0,0)
         return db.execute("SELECT policy,daily,monthly FROM choices WHERE avatar=?", (uid,)).fetchone() or ("",0,0)
 
 
@@ -90,6 +93,10 @@ def usage_db():
         db.execute("""CREATE TABLE IF NOT EXISTS pending_song (
             job_id TEXT PRIMARY KEY, avatar TEXT NOT NULL, submitted INTEGER NOT NULL,
             checked INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS billed_song (
+            job_id TEXT PRIMARY KEY, avatar TEXT NOT NULL, rid TEXT NOT NULL UNIQUE,
+            submitted INTEGER NOT NULL, checked INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'pending')""")
         yield db
 
 
@@ -189,7 +196,15 @@ def revision(v, tier):
     data = v.model_dump(mode="json", exclude={"previous_json","rules","discovery_minutes"})
     data["tier"] = tier
     data["chat_plan"] = chat_plan(v)
+    data["media_rate"] = media_rate(v)
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def media_rate(v):
+    rate = int(os.getenv("TASIA_MEDIA_RATE","0")) if v.mode=="live" else 0
+    if not 0 <= rate <= 100_000_000:
+        raise ValueError("Invalid media rate")
+    return rate
 
 
 def chat_plan(v):

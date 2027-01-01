@@ -105,6 +105,11 @@ function render(data) {
     money.format(whole(tx.micros) / 1_000_000), whole(tx.charged).toLocaleString(),
   ]);
   byId("consent").checked = data.consent;
+  byId("mediaControls").hidden = !(data.mode === "live" && data.media_micros > 0);
+  byId("mediaConsent").checked = data.media_consent === true;
+  if (!byId("mediaControls").hidden) {
+    write("mediaTerms", `I agree to pay ${data.currency}${money.format(whole(data.media_micros)/1000000)} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
+  }
   byId("daily").value = whole(data.daily_limit);
   byId("monthly").value = whole(data.monthly_limit);
   revision = data.revision;
@@ -150,6 +155,7 @@ byId("preferences").addEventListener("submit", (event) => {
   if (busy || !revision) return;
   update({
     consent: byId("consent").checked,
+    ...(!byId("mediaControls").hidden ? {media_consent:byId("mediaConsent").checked} : {}),
     daily_limit: whole(Number(byId("daily").value)),
     monthly_limit: whole(Number(byId("monthly").value)),
     revision,

@@ -100,7 +100,8 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         daily,monthly = data.get("daily_limit"),data.get("monthly_limit")
         if not all(type(x) is int and 0<=x<=2147483647 for x in (daily,monthly)):
             raise HTTPException(400,"Invalid spending limit")
-        await asyncio.to_thread(grid.preferences,uid,(revision if data["consent"] else "",daily,monthly))
+        optin = revision if grid.media_rate(v) and data.get("media_consent") is True else ""
+        await asyncio.to_thread(grid.preferences,uid,(revision if data["consent"] else "",daily,monthly,optin))
         return {"saved":True}
     if action != "overview":
         raise HTTPException(404)
@@ -116,7 +117,12 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         snapshot = dict(balance=None,d=0,m=0,transactions=[])
     if plan and snapshot.get("chat_plan")!=plan:
         raise HTTPException(503,"Chat plan mismatch")
+    rate=grid.media_rate(v)
+    if rate and snapshot.get("media_rate")!=rate:
+        raise HTTPException(503,"Media price mismatch")
+    media_policy,_,_=await asyncio.to_thread(grid.preferences,uid,media=True)
     return dict(mode=v.mode,currency=v.currency,balance=snapshot["balance"],low_balance=v.low_balance,
+                media_micros=grid.MEDIA_TOKENS*rate,media_consent=bool(rate and media_policy==revision),
                 free_chats=grid.FREE_CHATS if plan else 0,
                 chats_remaining=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"]) if plan else 0,
                 preview_limit=preview,preview_remaining=remaining,
@@ -220,7 +226,11 @@ async def maintenance(request):
             v = await current()
             if v.mode == "live":
                 if v.engine == "grid":
-                    await grid.gateway(v,"recover")
+                    from tasia_media import reconcile
+                    try:
+                        await reconcile(request,v)
+                    finally:
+                        await grid.gateway(v,"recover")
                 elif not os.getenv("TASIA_CONNECTIONS"):
                     await asyncio.to_thread(Wallet(v).recover_abandoned)
             elif v.mode == "simulate":

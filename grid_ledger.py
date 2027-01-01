@@ -9,6 +9,8 @@ UNIT = 1_000_000
 HOLD_TTL = 900
 CHAT_PLAN = "text20-cl100k-v1"
 FREE_CHATS = 20
+MEDIA_TOKENS = 150_000
+MEDIA_MODELS = ("@image","@song")
 PUBLIC = "model,created,state,held,charged,micros,prompt_tokens,completion_tokens"
 
 
@@ -114,8 +116,8 @@ class Ledger:
         now = int(time.time()) if now is None else now
         today = datetime.fromtimestamp(now,timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         cur.execute("""SELECT
-          COUNT(IF(created >= %s AND state='paid',1,NULL)) AS completed_today,
-          COUNT(IF(created >= %s AND state='held',1,NULL)) AS pending_today,
+          COUNT(IF(created >= %s AND state='paid' AND model NOT IN ('@image','@song'),1,NULL)) AS completed_today,
+          COUNT(IF(created >= %s AND state='held' AND model NOT IN ('@image','@song'),1,NULL)) AS pending_today,
           COALESCE(SUM(IF(created >= %s,daily_free,0)),0) AS d,
           COALESCE(SUM(IF(created >= %s,monthly_free,0)),0) AS m,
           COALESCE(SUM(IF(created >= %s OR state='held',IF(state='held',held*1000000,micros),0)),0) AS day_cost,
@@ -136,6 +138,7 @@ class Ledger:
             if result["installed"]:
                 result.update(self.usage(cur, uid))
                 result["chat_plan"] = self.config.get("chat_plan","")
+                result["media_rate"] = self.config.get("media_rate",0)
                 cur.execute(f"SELECT {PUBLIC} FROM tasia_holds WHERE avatar=%s ORDER BY created DESC LIMIT 100", (uid,))
                 result["transactions"] = list(cur.fetchall())
             return result
@@ -172,12 +175,18 @@ class Ledger:
                 return {"duplicate":True,"held":existing["held"],"balance":balances[uid]}
             now = int(time.time())
             usage = self.usage(cur, uid, now)
-            p, c = number(q["prompt_tokens"], 2_000_000), number(q["completion_tokens"], 100000)
+            media = q["model"] in MEDIA_MODELS
+            p = number(q["prompt_tokens"], 2_000_000)
+            c = number(q["completion_tokens"], 10*MEDIA_TOKENS if media else 100000)
             i, o = number(q["input_rate"],100_000_000), number(q["output_rate"],100_000_000)
+            if media and (p or i or not c or c%MEDIA_TOKENS or not o or
+                          o!=number(self.config.get("media_rate",0)) or q.get("consent") is not True
+                          or (q["model"]=="@song" and c!=MEDIA_TOKENS)):
+                raise ValueError("Invalid media reservation")
             discount = number(q["discount"], 100)
             daily = max(0, number(q["daily_tokens"])-usage["d"])
             monthly = max(0, number(q["monthly_tokens"])-usage["m"])
-            free_chat = bool(plan and usage["completed_today"] < FREE_CHATS)
+            free_chat = bool(not media and plan and usage["completed_today"] < FREE_CHATS)
             if free_chat:
                 # Never turn an outstanding free request into a paid overage.
                 if usage["completed_today"] + usage["pending_today"] >= FREE_CHATS:
@@ -203,6 +212,8 @@ class Ledger:
             self.transfer(cur, balances,uid,escrow,hold,rid,"hold")
         self.sync(uid)
         result = {"balance":balances[uid],"held":hold}
+        if media:
+            result["media_tokens"] = c
         if plan:
             result.update(chat_plan=plan,free_chat=free_chat)
         return result
@@ -224,6 +235,8 @@ class Ledger:
             p,c = (0,0) if tokens is None else tokens
             number(p,row["prompt_tokens"])
             number(c,row["completion_tokens"])
+            if row["model"] in MEDIA_MODELS and tokens is not None and (not c or c%MEDIA_TOKENS):
+                raise ValueError("Whole media outputs required")
             d,m,cost = quote(p,c,row["daily_free"],row["monthly_free"],
                              row["input_rate"],row["output_rate"],row["discount"])
             charge = (self.usage(cur,uid)["lifetime"] % UNIT + cost)//UNIT

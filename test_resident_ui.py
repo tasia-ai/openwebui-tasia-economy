@@ -11,6 +11,7 @@ def main():
     hostile = "<img src=x onerror=alert(1)>"
     data = dict(
         mode="live", currency="L$", balance=7, low_balance=10,free_chats=20,chats_remaining=1,
+        media_micros=112500000,media_consent=False,
         daily_remaining=50, monthly_remaining=130, unlimited=False,
         discount=10, member=hostile, consent=False, daily_limit=0,
         monthly_limit=100, revision="v1",
@@ -73,11 +74,14 @@ def main():
         loc("#daily").fill("20")
         loc("#monthly").fill("0")
         loc("#consent").check()
+        expect(loc("#mediaTerms")).to_contain_text("L$112.5")
+        expect(loc("#mediaConsent")).not_to_be_checked()
+        loc("#mediaConsent").check()
         loc("#save").click()
         expect(loc("#amount")).to_have_text("Unavailable")
         expect(loc("#day")).to_have_text("Unlimited")
         expect(loc("#history")).to_contain_text("No recent")
-        assert saves == [dict(consent=True, daily_limit=20, monthly_limit=0, revision="v1")]
+        assert saves == [dict(consent=True,media_consent=True, daily_limit=20, monthly_limit=0, revision="v1")]
         loc("#consent").uncheck()
         loc("#save").click()
         expect(loc("#status")).to_contain_text("Could not confirm")

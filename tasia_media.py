@@ -1,4 +1,4 @@
-"""Observe successful WebUI outputs without changing provider requests or wallet funds."""
+"""Reserve before media generation; settle completed outputs only."""
 import asyncio
 import copy
 import inspect
@@ -6,11 +6,98 @@ import logging
 import re
 import time
 import uuid
+from contextvars import ContextVar
+from dataclasses import dataclass
+import fnmatch
 from functools import wraps
 from types import SimpleNamespace
 
-from grid_client import usage_db, record_media
+import grid_client as grid
+from grid_client import usage_db, record_media, MEDIA_TOKENS
 from tasia_economy import avatar
+
+tool_call = ContextVar("tasia_media_call",default=None)
+
+
+@dataclass
+class Billing:
+    v: object
+    uid: str
+    user: dict
+
+    async def reserve(self,kind,count,metadata=None,request=None):
+        if type(count) is not int or not 1<=count<=10:
+            raise ValueError("Invalid media count")
+        grid.authorize(self.v)
+        rate = grid.media_rate(self.v)
+        tier,benefit,_ = await grid.membership(self.v,self.user)
+        model = "@"+kind
+        if not rate or not any(fnmatch.fnmatchcase(model,p) for p in benefit.models):
+            raise ValueError("Media not available for this membership")
+        policy,daily,monthly = await asyncio.to_thread(grid.preferences,self.uid,media=True)
+        if policy != grid.revision(self.v,tier):
+            raise ValueError("Review and enable media payments at /api/v1/tasia-wallet/")
+        call = tool_call.get()
+        if call and not (metadata or {}).get("message_id"):
+            metadata={"message_id":call}
+        key = grid.request_id(self.uid,model+(":"+call if call else ""),metadata,request)
+        hold = Hold(self.v,self.uid,key,count)
+        result = await grid.gateway(self.v,"reserve",**hold.ref,model=model,treasury=self.v.treasury,
+            chat_plan=grid.chat_plan(self.v),input_rate=0,output_rate=rate,
+            prompt_tokens=0,completion_tokens=count*MEDIA_TOKENS,consent=True,
+            daily_tokens=benefit.daily_tokens,monthly_tokens=benefit.monthly_tokens,
+            discount=100 if benefit.unlimited else benefit.discount,minimum_balance=self.v.minimum_balance,
+            daily_limit=grid.cap(self.v.daily_limit,benefit.daily_limit,daily),
+            monthly_limit=grid.cap(self.v.monthly_limit,benefit.monthly_limit,monthly))
+        if result.get("duplicate"):
+            raise ValueError("Media generation already reserved")
+        if result.get("media_tokens")!=count*MEDIA_TOKENS:
+            await hold.close(0)
+            raise ValueError("Media tariff not installed")
+        return hold
+
+
+@dataclass
+class Hold:
+    v: object
+    uid: str
+    rid: str
+    count: int
+
+    @property
+    def ref(self):
+        return dict(avatar=self.uid,request_id=self.rid)
+
+    async def close(self,completed):
+        if not 0<=completed<=self.count:
+            await self.close(0)
+            raise ValueError("Unexpected media count")
+        for attempt in range(2):
+            try:
+                if completed:
+                    result=await grid.gateway(self.v,"finish",**self.ref,prompt_tokens=0,
+                                              completion_tokens=completed*MEDIA_TOKENS)
+                else:
+                    result=await grid.gateway(self.v,"refund",**self.ref)
+                if result["state"] != ("paid" if completed else "void"):
+                    raise ValueError("Unexpected settlement")
+                return
+            except Exception:
+                if attempt:
+                    raise ValueError("Media settlement requires reconciliation: "+self.rid) from None
+
+
+async def generate(hold,invoke,measure):
+    try:
+        value=await invoke()
+        count=measure(value)
+    except BaseException:
+        if hold:
+            await asyncio.shield(hold.close(0))
+        raise
+    if hold:
+        await asyncio.shield(hold.close(count))
+    return value
 
 
 async def owner(user):
@@ -19,7 +106,16 @@ async def owner(user):
     if not data.get("id"):
         raise ValueError("Missing authenticated user")
     settings = await Functions.get_function_valves_by_id("tasia_economy")
-    if not settings or settings.get("mode") != "simulate":
+    if not settings:
+        raise ValueError("Economy unavailable")
+    if settings.get("mode") == "live":
+        from tasia_economy import Pipe
+        v=Pipe.Valves(**settings)
+        if (data.get("email") and data["email"].rpartition("@")[2].lower()!=v.domain.lower()
+                and not (data.get("oauth") or {}).get(v.oauth_provider)):
+            return None
+        return Billing(v,avatar(v,data),data)
+    if settings.get("mode") != "simulate":
         return None
     try:
         return avatar(SimpleNamespace(domain=settings["domain"], oauth_provider=settings["oauth_provider"],
@@ -34,7 +130,7 @@ async def actor(user):
         return await owner(user)
     except Exception as exc:
         logging.warning("Media usage identity unavailable (%s)",type(exc).__name__)
-        return None
+        raise ValueError("Cannot verify media billing identity") from None
 
 
 async def observe(uid, kind, channel, output_id):
@@ -49,9 +145,16 @@ def image_outputs(fn):
     signature = inspect.signature(fn)
     @wraps(fn)
     async def tracked(*args,**kwargs):
-        outputs = await fn(*args,**kwargs)
-        if isinstance(outputs,list) and outputs:
-            uid = await actor(signature.bind(*args,**kwargs).arguments.get("user"))
+        args_by_name=signature.bind(*args,**kwargs).arguments
+        uid=await actor(args_by_name.get("user"))
+        hold=None
+        if isinstance(uid,Billing):
+            n=args_by_name["form_data"].n
+            hold=await uid.reserve("image",1 if n is None else n,args_by_name.get("metadata"),args_by_name["request"])
+        def measure(items):
+            return len({item["id"] for item in items if isinstance(item,dict) and item.get("id")}) if isinstance(items,list) else 0
+        outputs=await generate(hold,lambda:fn(*args,**kwargs),measure)
+        if not hold and isinstance(outputs,list) and outputs:
             for item in outputs:
                 if isinstance(item,dict) and item.get("id"):
                     await observe(uid,"image","WebUI images",item["id"])
@@ -59,15 +162,19 @@ def image_outputs(fn):
     return tracked
 
 
-def song_tool(fn, user):
-    @wraps(fn)
-    async def tracked(*args,**kwargs):
-        value = await fn(*args,**kwargs)
-        # ACE Step returns a player or a download link on success; error strings are not songs.
+def song_tool(fn, user, metadata=None):
+    def success(value):
         player = getattr(value,"media_type",None) == "text/html" and b"<audio" in getattr(value,"body",b"")
         download = isinstance(value,str) and value.startswith("🎵 Song ") and "generated successfully!" in value and "**Download:**" in value
-        if player or download:
-            await observe(await actor(user),"song","ACE Step",uuid.uuid4().hex)
+        return int(player or download)
+
+    @wraps(fn)
+    async def tracked(*args,**kwargs):
+        uid=await actor(user)
+        hold=await uid.reserve("song",1,metadata) if isinstance(uid,Billing) else None
+        value=await generate(hold,lambda:fn(*args,**kwargs),success)
+        if not hold and success(value):
+            await observe(uid,"song","ACE Step",uuid.uuid4().hex)
         return value
     return tracked
 
@@ -100,10 +207,85 @@ def due_jobs():
         return rows
 
 
-async def reconcile(request):
+def song_record(job,uid,hold=None,state=None):
+    with usage_db() as db:
+        if hold:
+            db.execute("INSERT INTO billed_song(job_id,avatar,rid,submitted) VALUES (?,?,?,?)",
+                       (job,uid,hold.rid,int(time.time())))
+        if state:
+            db.execute("UPDATE billed_song SET state=? WHERE job_id=? AND avatar=? AND state='pending'",
+                       (state,job,uid))
+        return db.execute("SELECT * FROM billed_song WHERE job_id=? AND avatar=?",(job,uid)).fetchone()
+
+
+def due_payments():
+    with usage_db() as db:
+        now=int(time.time())
+        rows=db.execute("SELECT * FROM billed_song WHERE state='pending' AND checked<? ORDER BY checked LIMIT 20",
+                        (now-45,)).fetchall()
+        db.executemany("UPDATE billed_song SET checked=? WHERE job_id=?",[(now,r["job_id"]) for r in rows])
+        return rows
+
+
+async def finish_song(v,row,result):
+    if not row or row["state"]=="void":
+        raise ValueError("Song unavailable or reservation expired")
+    if row["state"]=="paid":
+        return
+    expired=time.time()-row["submitted"]>=900
+    ready=not expired and result.get("status")=="complete" and bool(result.get("audio_url"))
+    if not ready and result.get("status")!="failed" and not expired:
+        return
+    hold=Hold(v,row["avatar"],row["rid"],1)
+    await hold.close(int(ready))
+    await asyncio.to_thread(song_record,row["job_id"],row["avatar"],state="paid" if ready else "void")
+    if expired:
+        raise ValueError("Song reservation expired")
+
+
+async def paid_music(instance,billing,metadata,request,args,kwargs):
+    # Let the installed pipe parse the command, but defer the HTTP request until
+    # the caller's ownership (GET) or reservation (POST) has been checked.
+    original=instance._request
+    calls=[]
+    def capture(path,method="GET",payload=None):
+        calls.append((path,method,payload))
+        return {}
+    instance._request=capture
+    reply=await instance.pipe(*args,**kwargs)
+    if not calls:
+        return reply
+    if len(calls)!=1:
+        raise ValueError("Unsupported music workflow")
+    path,method,payload=calls[0]
+    uid=billing.uid
+    if method=="POST" and path=="/api/music/generate":
+        hold=await billing.reserve("song",1,metadata,request)
+        try:
+            result=await asyncio.to_thread(original,path,method=method,payload=payload)
+            job=result.get("job_id")
+            if result.get("existing") or not re.fullmatch("[a-f0-9]{32}",str(job)):
+                raise ValueError("Duplicate or invalid song submission")
+            row=await asyncio.to_thread(song_record,job,uid,hold)
+        except BaseException:
+            await asyncio.shield(hold.close(0))
+            raise
+    elif method=="GET" and re.fullmatch("/api/music/jobs/[a-f0-9]{32}",path):
+        row=await asyncio.to_thread(song_record,path.rsplit("/",1)[1],uid)
+        if not row or row["state"]=="void":
+            raise ValueError("No matching active song")
+        result=await asyncio.to_thread(original,path,method=method)
+    else:
+        raise ValueError("Unsupported music operation")
+    await finish_song(billing.v,row,result)
+    instance._request=lambda *a,**kw:result
+    return await instance.pipe(*args,**kwargs)
+
+
+async def reconcile(request,v=None):
     from open_webui.functions import get_function_module_by_id
     from open_webui.models.functions import Functions
-    jobs = await asyncio.to_thread(due_jobs)
+    jobs = await asyncio.to_thread(due_payments if v else due_jobs)
     if not jobs:
         return
     fn = await Functions.get_function_by_id("tasia_music")
@@ -115,21 +297,29 @@ async def reconcile(request):
         if not re.fullmatch(r"[a-f0-9]{32}",job):
             return
         try:
+            if v and time.time()-row["submitted"]>=900:
+                await finish_song(v,row,{})
+                return
             result = await asyncio.to_thread(module._request,"/api/music/jobs/"+job,method="GET")
-            await asyncio.to_thread(update_job,row["avatar"],job,result)
+            if v:
+                await finish_song(v,row,result)
+            else:
+                await asyncio.to_thread(update_job,row["avatar"],job,result)
         except Exception as exc:
             logging.warning("Music reporting retry pending (%s)",type(exc).__name__)
     for offset in range(0,len(jobs),4):
         await asyncio.gather(*(check(r) for r in jobs[offset:offset+4]))
 
 
-def media_pipe(module,pipe_id,user):
+def media_pipe(module,pipe_id,user,metadata=None,request=None):
     if pipe_id=="tasia_music" and hasattr(module,"_request"):
         # Never change the shared Function instance: concurrent users must remain isolated.
         @wraps(module.pipe)
         async def music(*args,**kwargs):
             uid = await actor(user)
             instance = copy.copy(module)
+            if isinstance(uid,Billing):
+                return await paid_music(instance,uid,metadata,request,args,kwargs)
             original = instance._request
             def tracked(path,method="GET",payload=None):
                 result = original(path,method=method,payload=payload)
@@ -148,8 +338,18 @@ def media_pipe(module,pipe_id,user):
         @wraps(module.pipe)
         async def images(*args,**kwargs):
             uid = await actor(user)
+            def valid(output):
+                return isinstance(output,str) and re.match(r"^!\[image_\d+\]\(data:image/[^;]+;base64,",output)
+            if isinstance(uid,Billing):
+                hold=await uid.reserve("image",min(max(1,module.valves.IMAGE_NUM),10),metadata,request)
+                async def collect():
+                    return [item async for item in module.pipe(*args,**kwargs)]
+                items=await generate(hold,collect,lambda items:sum(1 for item in items if valid(item)))
+                for item in items:
+                    yield item
+                return
             async for output in module.pipe(*args,**kwargs):
-                if isinstance(output,str) and re.match(r"^!\[image_\d+\]\(data:image/[^;]+;base64,",output):
+                if valid(output):
                     await observe(uid,"image","GPT Image",uuid.uuid4().hex)
                 yield output
         return images

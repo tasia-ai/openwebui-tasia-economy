@@ -1,6 +1,10 @@
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch,AsyncMock
+from types import SimpleNamespace
+import os
+import uuid
+from tasia_economy import Pipe
 from pathlib import Path
 
 import grid_client as grid
@@ -52,3 +56,57 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         await wrapped("error")
         await wrapped("🎵 Song 'test' generated successfully!\n\n**Download:** [test](file)")
         self.assertEqual(grid.usage_report()["media"],[dict(kind="song",items=1,tokens=150000)])
+
+    def live(self):
+        self.enterContext(patch.dict(os.environ,TASIA_MEDIA_RATE="750",TASIA_ALLOW_LIVE="YES",
+                                     TASIA_SIMULATION_ONLY="0",TASIA_RESIDENT_ROLLOUT="1"))
+        v=Pipe.Valves(engine="grid",mode="live",treasury=str(uuid.uuid4()),require_uuid_subject=True)
+        uid=str(uuid.uuid4())
+        self.enterContext(patch.object(media,"actor",return_value=media.Billing(v,uid,{})))
+        self.enterContext(patch.object(grid,"membership",return_value=("regular",v.benefits["regular"],set())))
+        grid.preferences(uid,("",0,0,grid.revision(v,"regular")))
+        return uid
+
+    async def test_live_tool_reserve_before_dispatch(self):
+        uid=self.live()
+        fn=AsyncMock(return_value="🎵 Song 'test' generated successfully!\n\n**Download:** [test](file)")
+        wrapped=media.song_tool(fn,{},{"message_id":"fixture"})
+        with patch.object(grid,"gateway",side_effect=[dict(media_tokens=150000),dict(state="paid")]) as gw:
+            await wrapped()
+            self.assertEqual([x.args[1] for x in gw.await_args_list],["reserve","finish"])
+            self.assertEqual(gw.await_args_list[1].kwargs["completion_tokens"],150000)
+        grid.preferences(uid,("text-only",0,0))
+        with self.assertRaises(ValueError):
+            await wrapped()
+        self.assertEqual(fn.await_count,1)
+
+    async def test_live_images_partial_and_refund(self):
+        self.live()
+        @media.image_outputs
+        async def images(request,form_data,metadata,user):
+            return [{"id":"one"},{"id":"one"}] if metadata["message_id"]=="1" else []
+        with patch.object(grid,"gateway",side_effect=[dict(media_tokens=300000),dict(state="paid"),
+                dict(media_tokens=300000),dict(state="void")]) as gw:
+            for mid in ("1","2"):
+                await images(None,SimpleNamespace(n=2),{"message_id":mid},{})
+            self.assertEqual([x.args[1] for x in gw.await_args_list],["reserve","finish","reserve","refund"])
+            self.assertEqual(gw.await_args_list[1].kwargs["completion_tokens"],150000)
+
+    async def test_live_queued_song(self):
+        uid=self.live()
+        job="a"*32
+        class Pipe:
+            def _request(self,path,method,payload=None):
+                return {"job_id":job,"status":"queued"} if method=="POST" else {"status":"complete","audio_url":"fixture"}
+            async def pipe(self,status):
+                if status:
+                    return self._request("/api/music/jobs/"+job,method="GET")
+                return self._request("/api/music/generate",method="POST")
+        fn=media.media_pipe(Pipe(),"tasia_music",{},{"message_id":"fixture"})
+        with patch.object(grid,"gateway",side_effect=[dict(media_tokens=150000),dict(state="paid")]) as gw:
+            await fn(False)
+            self.assertEqual(media.song_record(job,uid)["state"],"pending")
+            await fn(True)
+            await fn(True)
+            self.assertEqual(media.song_record(job,uid)["state"],"paid")
+            self.assertEqual([x.args[1] for x in gw.await_args_list],["reserve","finish"])
