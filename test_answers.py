@@ -31,12 +31,13 @@ class Answers(unittest.IsolatedAsyncioTestCase):
 
     async def test_prices_are_free_and_follow_settings(self):
         for s in ("How much does an image cost?","How much does a song cost?","Ile kosztuje obrazek?","how much cost"):
-            self.assertIn("I$112.50",await self.ask(s))
+            self.assertIn("112.50 Doritos",await self.ask(s))
+        self.assertIn("112.50 Doritos",await self.ask("How many Doritos does an image cost?"))
         with patch.dict(os.environ,TASIA_MEDIA_RATE="1000"):
-            self.assertIn("I$150.00",await self.ask("Price of a song"))
+            self.assertIn("150.00 Doritos",await self.ask("Price of a song"))
         rates=await self.ask("How much does this model cost?")
-        self.assertIn("I$0.25 input",rates)
-        self.assertIn("I$0.75 output",rates)
+        self.assertIn("0.25 Doritos input",rates)
+        self.assertIn("0.75 Doritos output",rates)
         self.gateway.assert_not_called()
         self.module.pipe.assert_not_called()
 
@@ -45,8 +46,18 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         self.gateway.assert_awaited_once_with(self.v,"overview",avatar=self.uid)
         reply=await self.ask("What's my balance?")
         self.assertNotIn("87,654",reply)
-        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: I$87,654")
+        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: 87,654 Doritos")
+        self.assertEqual(answers.question("How many Doritos do I have?"),"balance")
         self.assertEqual(self.gateway.await_count,2)
+        self.module.pipe.assert_not_called()
+
+    async def test_live_status(self):
+        with patch.object(grid,"authorize") as authorize:
+            answer=await self.ask("Is this still a simulation?")
+            authorize.assert_called_once_with(self.v)
+        self.assertIn("Billing is live",answer)
+        self.assertIn("Doritos",answer)
+        self.gateway.assert_not_called()
         self.module.pipe.assert_not_called()
 
     async def test_fail_closed(self):

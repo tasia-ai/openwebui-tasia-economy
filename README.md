@@ -141,7 +141,7 @@ In **Functions → Tasia Economy → Valves**, set the fields below.
 | tls | On by default. Configure trusted CA certificates or TASIA_CA_FILE on the backend |
 | wallet_table, uuid_column, balance_column | Exact SQL identifiers, case-sensitive where supported. No schema prefix or SQL expressions |
 | ledger_table | Dedicated AI ledger, defaults to tasia_ledger |
-| currency | Display symbol such as I$ |
+| currency | Currency label. The grid displays legacy I$ and L$ settings as Doritos without changing consent. |
 | minimum_balance | Whole wallet units that must remain after the hold |
 | daily_limit, monthly_limit | Whole units per avatar over rolling 24-hour and 30-day windows. Zero disables each limit. Live mode only |
 | prompt_limit, output_limit | Token ceilings used to calculate the hold. Defaults 4096 and 1024 |

@@ -65,7 +65,7 @@ function render(data) {
   const [mode, description] = modes.get(data.mode);
   write("mode", mode);
   write("billing", description);
-  showSimulation(data.simulation);
+  showSimulation(data.mode === "simulate" ? data.simulation : null);
   document.querySelectorAll(".currency").forEach((el) => {
     el.textContent = data.currency;
   });
@@ -85,9 +85,9 @@ function render(data) {
     if (data.balance === null) write("amount", "Wallet and live history unavailable");
   }
   if (data.mode === "live" && data.free_chats) {
-    write("mode", "20 free chats per day");
+    write("mode", `Live billing · ${whole(data.free_chats)} free chats per day`);
     write("billing", `${whole(data.chats_remaining)} of ${whole(data.free_chats)} free chats available across all models. ` +
-      "Resets at 00:00 UTC. Pending chats reserve slots. After that, paid requests require your consent. " +
+      `Resets at 00:00 UTC. Pending chats reserve slots. Paid requests require your consent and deduct ${data.currency} from your wallet. ` +
       "Rates below apply to cl100k_base tokens counted separately for each input message (including history and system text) " +
       "and the returned answer. A temporary hold covers input and maximum output; unused funds are returned. Fractional costs carry forward.");
   }
@@ -108,7 +108,8 @@ function render(data) {
   byId("mediaControls").hidden = !(data.mode === "live" && data.media_micros > 0);
   byId("mediaConsent").checked = data.media_consent === true;
   if (!byId("mediaControls").hidden) {
-    write("mediaTerms", `I agree to pay ${data.currency}${money.format(whole(data.media_micros)/1000000)} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
+    const price = (whole(data.media_micros)/1000000).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:6});
+    write("mediaTerms", `I agree to pay ${price} ${data.currency} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
   }
   byId("daily").value = whole(data.daily_limit);
   byId("monthly").value = whole(data.monthly_limit);

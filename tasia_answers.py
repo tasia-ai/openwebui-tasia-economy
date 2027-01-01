@@ -50,7 +50,10 @@ def question(text):
         return None
     s=" ".join(text.lower().replace("’","'").strip(" \t\r\n.?!").split())
     s=re.sub(r"^(?:(?:hey|hi|tasia|please|can you|could you|tell me|show me|proszę|powiedz mi|pokaż mi)[, ]+)+","",s)
-    if re.fullmatch(r"(?:(?:what(?:'s| is)|check|show|how much is) )?(?:my |the )?(?:current |available )?"
+    if re.fullmatch(r"is (?:this|it|billing|this billing|tasia) (?:still |really )?(?:live|real|a simulation|in simulation mode|simulated)|is live billing enabled",s):
+        return "mode"
+    if re.fullmatch(r"how (?:many|much) doritos do i have(?: left| in my wallet)?|ile mam doritos"
+                    r"|(?:(?:what(?:'s| is)|check|show|how much is) )?(?:my |the )?(?:current |available )?(?:doritos? )?"
                     r"(?:(?:i-grid|grid|wallet|i\$|account) )*balance(?: in my wallet)?|how much (?:i\$|money|credit) do i have(?: left| in my wallet)?"
                     r"|how much (?:money )?is in my wallet"
                     r"|(?:jakie (?:jest|mam) |sprawdź )?(?:moje )?saldo(?: portfela)?|ile mam (?:i\$|pieniędzy|na koncie)",s):
@@ -59,7 +62,7 @@ def question(text):
             and re.search(r"\b(?:left|remaining|remain|free|zostało|zostalo|pozostało|darmow\w*)\b",s)
             and re.match(r"(?:how many|what(?:'s| is)|my |free |remaining |ile |darmow)",s)):
         return "remaining"
-    if not re.match(r"^(?:how much|what(?:'s| is| are) (?:the |your )?(?:cost|prices?|rates?|pricing)|"
+    if not re.match(r"^(?:how much|how many doritos|what(?:'s| is| are) (?:the |your )?(?:cost|prices?|rates?|pricing)|"
                     r"how expensive|price[s]?|cost|pricing|rates?|ile koszt\w*|jaka jest cena|cena|cennik)\b",s):
         return None
     if re.search(r"\b(?:frame|camera|car|salary|worth|earn|weigh|weighs|lyrics|write|explain|compare)\b",s):
@@ -86,7 +89,7 @@ async def notify(metadata,message):
 
 def money(currency,value):
     whole,_,fraction=format(Decimal(value),"f").partition(".")
-    return f"{currency}{whole}.{fraction.rstrip('0').ljust(2,'0')}"
+    return grid.amount(currency,f"{whole}.{fraction.rstrip('0').ljust(2,'0')}")
 
 
 async def answer(kind,v,user,model_id,metadata):
@@ -97,6 +100,10 @@ async def answer(kind,v,user,model_id,metadata):
             return "Grid pricing is unavailable."
         if v.mode!="live":
             return f"Real billing is off. See {WALLET} for current settings."
+        if kind=="mode":
+            grid.authorize(v)
+            return (f"**Billing is live.** Paid requests deduct {grid.currency_label(v.currency)} from your wallet "
+                    f"after you opt in. This lookup is free. {WALLET}")
         if kind in ("balance","remaining"):
             if (not metadata or metadata.get("user_id")!=identity.get("id")
                     or not metadata.get("chat_id") or metadata["chat_id"].startswith("channel:")):
@@ -109,7 +116,7 @@ async def answer(kind,v,user,model_id,metadata):
                 return f"View your private balance in {WALLET}."
             snapshot=await grid.gateway(v,"overview",avatar=uid)
             if kind=="balance":
-                await notify(metadata,f"Available I-Grid balance: {v.currency}{int(snapshot['balance']):,}")
+                await notify(metadata,"Available I-Grid balance: "+grid.amount(v.currency,format(int(snapshot["balance"]),",")))
                 return f"Your balance is shown privately, not saved in this chat. {WALLET}"
             if not grid.chat_plan(v) or snapshot.get("chat_plan")!=grid.chat_plan(v):
                 return f"Check your current allowance in {WALLET}."

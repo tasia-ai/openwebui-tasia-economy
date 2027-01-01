@@ -16,6 +16,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from grid_ledger import quote, UNIT, CHAT_PLAN, FREE_CHATS, MEDIA_TOKENS
 
 
+def currency_label(currency):
+    # Keep stored policy values unchanged: display names are not a rate change.
+    return "Doritos" if currency in ("I$","L$") else currency
+
+
+def amount(currency,value):
+    label=currency_label(currency)
+    return f"{value} {label}" if label=="Doritos" else f"{label}{value}"
+
+
 def directory():
     return Path(os.getenv("TASIA_PRIVATE_DIR", "/app/backend/data/.tasia-wallet"))
 
@@ -386,12 +396,12 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
         if v.mode == "simulate":
             await asyncio.to_thread(record_usage,rid,uid,model.key,estimated,p,c,fd+fm,micros,v.currency)
     if emitter:
-        label = "simulate (estimated tokens and cost)" if estimated else v.mode
+        label = "simulate (estimated tokens and cost)" if estimated and not live else v.mode
         if plan:
-            label = "Daily free chat" if reservation["free_chat"] else "Live · metered text"
+            label = "Live · daily free chat" if reservation["free_chat"] else "Live · metered text"
         text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "
-                f"cost {v.currency}{receipt['micros']/UNIT:.6f} · debited {v.currency}{receipt['charged']} · "
-                f"balance {v.currency}{receipt['balance']}")
+                f"cost {amount(v.currency,format(receipt['micros']/UNIT,'.6f'))} · "
+                f"debited {amount(v.currency,receipt['charged'])} · balance {amount(v.currency,receipt['balance'])}")
         if preview:
             text = (f"Free preview · {remaining}/{preview} requests left today (UTC) · "
                     f"{p+c} {'estimated' if estimated else 'reported'} tokens · no charge")

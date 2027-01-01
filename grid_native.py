@@ -133,7 +133,7 @@ class Native:
                     return False
                 host = "127.0.0.1" if host == "localhost" else host
                 transport = http.client.HTTPConnection
-            message = f"Tasia AI: paid I${charged}." if charged > 0 else ""
+            message = f"Tasia AI: paid {charged} Doritos." if charged > 0 else ""
             body = xmlrpc.client.dumps(({
                 "clientUUID": uid, "clientSessionID": sid,
                 "clientSecureSessionID": secure_sid, "Balance": balance, "Message": message,

@@ -10,7 +10,7 @@ def main():
     origin = "https://resident.invalid/"
     hostile = "<img src=x onerror=alert(1)>"
     data = dict(
-        mode="live", currency="L$", balance=7, low_balance=10,free_chats=20,chats_remaining=1,
+        mode="live", currency="Doritos", balance=7, low_balance=10,free_chats=20,chats_remaining=1,
         media_micros=112500000,media_consent=False,
         daily_remaining=50, monthly_remaining=130, unlimited=False,
         discount=10, member=hostile, consent=False, daily_limit=0,
@@ -60,10 +60,10 @@ def main():
         expect(loc("#billing")).to_contain_text("1 of 20")
         expect(loc("#billing")).to_contain_text("require your consent")
         expect(loc("#history")).to_contain_text("0.500001")
-        expect(loc("#simulation")).to_contain_text("20 tokens")
-        expect(loc("#simulation")).to_contain_text("Images · 1 completed")
-        expect(loc("#simulation tbody").last).to_contain_text("Estimated locally")
-        expect(loc("#simulation tbody").last).to_contain_text("0.001500")
+        expect(loc("#mode")).to_contain_text("Live billing")
+        expect(loc("#billing")).to_contain_text("deduct Doritos")
+        expect(loc("#simulation")).to_be_hidden()
+        expect(loc("body")).not_to_contain_text("No currency is deducted")
         expect(loc("#models")).to_contain_text(hostile)
         expect(loc("img")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -74,7 +74,7 @@ def main():
         loc("#daily").fill("20")
         loc("#monthly").fill("0")
         loc("#consent").check()
-        expect(loc("#mediaTerms")).to_contain_text("L$112.5")
+        expect(loc("#mediaTerms")).to_contain_text("112.50 Doritos")
         expect(loc("#mediaConsent")).not_to_be_checked()
         loc("#mediaConsent").check()
         loc("#save").click()
@@ -96,6 +96,10 @@ def main():
         data.update(revision="v3", mode="simulate")
         loc("#refresh").click()
         expect(loc("#mode")).to_have_text("Simulation")
+        expect(loc("#simulation")).to_contain_text("20 tokens")
+        expect(loc("#simulation")).to_contain_text("Images · 1 completed")
+        expect(loc("#simulation tbody").last).to_contain_text("Estimated locally")
+        expect(loc("#simulation tbody").last).to_contain_text("0.001500 Doritos")
         data.update(preview_limit=20,preview_remaining=19,balance=0)
         loc("#refresh").click()
         expect(loc("#notice")).to_contain_text("19 of 20")

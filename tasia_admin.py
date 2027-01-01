@@ -121,7 +121,7 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
     if rate and snapshot.get("media_rate")!=rate:
         raise HTTPException(503,"Media price mismatch")
     media_policy,_,_=await asyncio.to_thread(grid.preferences,uid,media=True)
-    return dict(mode=v.mode,currency=v.currency,balance=snapshot["balance"],low_balance=v.low_balance,
+    return dict(mode=v.mode,currency=grid.currency_label(v.currency),balance=snapshot["balance"],low_balance=v.low_balance,
                 media_micros=grid.MEDIA_TOKENS*rate,media_consent=bool(rate and media_policy==revision),
                 free_chats=grid.FREE_CHATS if plan else 0,
                 chats_remaining=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"]) if plan else 0,
@@ -131,7 +131,7 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
                 unlimited=benefit.unlimited,discount=benefit.discount,member=tier,
                 models=[m.model_dump(mode="json",include={"provider","id","input","output"})
                         for m in catalog(v.models_json).values() if grid.allowed(m,benefit,groups)],
-                simulation=await asyncio.to_thread(grid.usage_report,uid),
+                simulation=await asyncio.to_thread(grid.usage_report,uid) if v.mode=="simulate" else None,
                 transactions=snapshot["transactions"],consent=policy==revision,
                 daily_limit=daily,monthly_limit=monthly,revision=revision)
 
@@ -154,8 +154,10 @@ async def edit(action: str, request: Request, response: Response):
             return dict(settings=settings(v),providers=list(aliases),previous=bool(v.previous_json),
                         groups=[dict(id=g.id,name=g.name) for g in await Groups.get_groups({})])
         if action == "stats":
-            financial = await grid.gateway(await current(),"stats")
-            return {**financial,"simulation":await asyncio.to_thread(grid.usage_report)}
+            v=await current()
+            financial = await grid.gateway(v,"stats")
+            return {**financial,"mode":v.mode,"currency":grid.currency_label(v.currency),
+                    "simulation":await asyncio.to_thread(grid.usage_report) if v.mode=="simulate" else None}
         if action not in ("load", "save", "configure", "restore"):
             raise HTTPException(404)
         async with get_async_db_context() as db:

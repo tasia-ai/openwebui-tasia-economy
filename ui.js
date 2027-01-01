@@ -474,6 +474,7 @@ function fields(parent, heading, keys, values, tier = "") {
       if (key === "treasury") el.pattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
       if (key === "connector_url") el.type = "url";
       el.value = Array.isArray(value) ? value.join(", ") : value;
+      if (key === "currency" && ["I$", "L$"].includes(value)) el.value = "Doritos";
     }
     label.append(el);
     grid.append(label);
@@ -517,6 +518,7 @@ bind("configure", () => {
     const label = (tier ? tiers[tier] + " · " : "") + labelFor(key);
     if (!el.checkValidity()) throw Error(label + ": " + el.validationMessage);
     let value = el.value.trim();
+    if (key === "currency" && value === "Doritos" && ["I$", "L$"].includes(target[key])) continue;
     if (el.type === "checkbox") value = el.checked;
     if (el.type === "number") value = el.valueAsNumber;
     if (key === "models") value = value.split(",").map(s => s.trim()).filter(Boolean);
@@ -572,7 +574,7 @@ function showStats() {
 }
 async function stats() {
   const data = await api("stats");
-  showSimulation(data.simulation, true);
+  showSimulation((data.mode || settings.mode) === "simulate" ? data.simulation : null, true);
   transactions = data.transactions;
   $("summary").replaceChildren();
   function metric(name, value) {
@@ -584,7 +586,8 @@ async function stats() {
     card.append(node("strong", value ?? "—"));
     $("summary").append(card);
   }
-  for (const [name, value] of Object.entries(data.summary)) metric(name, value);
+  for (const [name, value] of Object.entries(data.summary))
+    metric(name, name === "charged" && data.currency ? `${value} ${data.currency}` : value);
   showStats();
 }
 $("txFilter").oninput = showStats;

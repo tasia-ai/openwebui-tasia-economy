@@ -251,7 +251,7 @@ docker run --rm --network none -e TASIA_DISPOSABLE=yes -e TASIA_ALLOW_LIVE=NO \
 
 The existing region currency module's `UpdateBalance` handler validates
 the online session and sends the balance to the viewer. On a committed
-whole-unit debit, the first resident callback also carries a short I$ receipt
+whole-unit debit, the first resident callback also carries a short Doritos receipt
 in `Message`. Holds, refunds and balance retries are silent. No receipts
 are sent for free requests or fractional accrual without a debit. The
 alert is best effort, not proof of settlement: offline users and missed
@@ -284,6 +284,12 @@ output. Out-of-bounds replies are rejected and refunded. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
 ## Free billing questions
+
+“Is billing live?” checks the server-side mode and authorization flags.
+Live wallet and admin responses omit test usage. Historical test rows stay
+in the private database and are never presented as real transactions.
+Grid amounts are displayed in Doritos; the display alias preserves the
+stored currency value used to verify existing consent.
 
 The WebUI chat endpoint recognizes direct billing questions from the current
 `user_message` (including turns with empty `messages`), or the last API
@@ -374,7 +380,7 @@ lazy-loaded; a successful health check alone does not verify inference.
 
 Set `TASIA_MEDIA_RATE` in WebUI and `media_rate` (integer) on the grid to
 the same number of currency micros per equivalent. `750` corresponds to
-I$0.75/1,000 or I$112.50 per successful output before benefits. The rate
+0.75 Doritos/1,000 or 112.50 Doritos per successful output before benefits. The rate
 is independent of the model catalog. Zero disables paid media. These
 settings cannot activate live mode. Residents must opt in separately for
 media on the wallet dashboard; price changes invalidate consent. Spending

@@ -4,6 +4,7 @@
 function showSimulation(report, admin = false) {
   const section = document.getElementById("simulation");
   section.replaceChildren();
+  section.hidden = !report;
   if (!report) return;
   const add = (parent, tag, text) => {
     const element = document.createElement(tag);
@@ -12,7 +13,7 @@ function showSimulation(report, admin = false) {
     return element;
   };
   const count = n => n.toLocaleString();
-  const cost = row => `${row.currency} ${(row.micros / 1000000).toFixed(6)}`;
+  const cost = row => `${(row.micros / 1000000).toFixed(6)} ${["I$", "L$"].includes(row.currency) ? "Doritos" : row.currency}`;
   const source = row => row.source === "provider" ? "Provider reported" : "Estimated locally";
   add(section, "h2", "Simulated usage · no charges");
   const media = report.media || [];
