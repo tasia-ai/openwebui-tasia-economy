@@ -93,7 +93,7 @@ class Native:
             status=self._success, common_name="MoneyD", description=description[:255],
         )
 
-    def notify(self, uid: str) -> bool:
+    def notify(self, uid: str, charged: int = 0) -> bool:
         """Best effort after commit only. No account creation, retries or redirects."""
         if not self._hosts:
             return False
@@ -133,9 +133,10 @@ class Native:
                     return False
                 host = "127.0.0.1" if host == "localhost" else host
                 transport = http.client.HTTPConnection
+            message = f"Tasia AI: paid I${charged}." if charged > 0 else ""
             body = xmlrpc.client.dumps(({
                 "clientUUID": uid, "clientSessionID": sid,
-                "clientSecureSessionID": secure_sid, "Balance": balance, "Message": "",
+                "clientSecureSessionID": secure_sid, "Balance": balance, "Message": message,
             },), methodname="UpdateBalance", encoding="utf-8").encode("utf-8")
             with closing(transport(host, url.port, timeout=3)) as client:
                 client.request("POST", "/", body, {"Content-Type": "text/xml"})

@@ -234,6 +234,17 @@ docker run --rm --network none -e TASIA_DISPOSABLE=yes -e TASIA_ALLOW_LIVE=NO \
   -v "$PWD/smoke_webui.py:/app/backend/smoke_webui.py:ro" \
   tasia-webui:economy-v2 python -u smoke_webui.py
 ```
+## Viewer receipts
+
+The existing region currency module's `UpdateBalance` handler validates
+the online session and sends the balance to the viewer. On a committed
+whole-unit debit, the first resident callback also carries a short I$ receipt
+in `Message`. Holds, refunds and balance retries are silent. No receipts
+are sent for free requests or fractional accrual without a debit. The
+alert is best effort, not proof of settlement: offline users and missed
+callbacks should rely on wallet history. Verify actual display on a
+logged-in test viewer before live rollout.
+
 ## Optional live text plan: 20 free chats per UTC day
 
 Set `chat_plan` in the private gateway configuration and `TASIA_CHAT_PLAN`

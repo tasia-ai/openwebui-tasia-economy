@@ -75,10 +75,10 @@ def exercise(source, args, server):
 
     server.register_function(update, "UpdateBalance")
 
-    def verify(expected, notified):
+    def verify(expected, notified, receipt=""):
         check.assertEqual({r["user"]: r["balance"] for r in sql("SELECT * FROM balances")},
                           expected)
-        check.assertCountEqual(pushes, [(uid, expected[uid], "", True) for uid in notified])
+        check.assertCountEqual(pushes, [(uid, expected[uid], receipt if uid==user else "", True) for uid in notified])
         check.assertFalse(sql("SELECT avatar FROM tasia_sync"))
         pushes.clear()
 
@@ -91,7 +91,7 @@ def exercise(source, args, server):
     verify({user: 4, escrow: 6, bank: 2}, [user, escrow])
     paid = ledger.finish(user, rid, (1, 2))
     check.assertEqual((paid["state"], paid["charged"], paid["micros"]), ("paid", 3, 3 * UNIT))
-    verify({user: 7, escrow: 0, bank: 5}, [user, escrow, bank])
+    verify({user: 7, escrow: 0, bank: 5}, [user, escrow, bank], "Tasia AI: paid I$3.")
     check.assertEqual(ledger.finish(user, rid)["state"], "paid")
     verify({user: 7, escrow: 0, bank: 5}, [])
 

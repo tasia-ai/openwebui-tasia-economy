@@ -77,12 +77,15 @@ class FixtureNative:
         self.online = True
         self.fail_kind = None
         self.pushes = []
+        self.receipts = []
 
     def connect(self):
         return pymysql.connect(**self.args)
 
-    def notify(self, avatar):
+    def notify(self, avatar, charged=0):
         self.pushes.append(avatar)
+        if charged:
+            self.receipts.append((avatar,charged))
         if self.online is None:
             raise TimeoutError("synthetic notification timeout")
         return self.online
@@ -190,6 +193,18 @@ class GridTests(unittest.TestCase):
         self.check(7,0,5,3)
         self.sql("UPDATE tasia_holds SET created=created-86400")
         self.assertTrue(self.ledger.reserve(request(consent=False))["free_chat"])
+
+    def test_full_capture_receipt_and_silent_retry(self):
+        q=self.request()
+        self.ledger.reserve(q)
+        self.assertEqual(self.native.receipts,[])
+        self.native.online=False
+        self.ledger.finish(self.uid,q["request_id"],(4,2))
+        self.native.online=True
+        self.ledger.sync()
+        self.ledger.finish(self.uid,q["request_id"],(4,2))
+        self.assertEqual(self.native.receipts,[(self.uid,6)])
+        self.check(4,0,8,2)
 
     def test_journal_and_idempotent_finish(self):
         q = self.request()

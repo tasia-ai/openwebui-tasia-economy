@@ -85,6 +85,13 @@ class Ledger:
             result[key] = number(rows[0]["balance"])
         return result
 
+    @staticmethod
+    def queue_balance(cur, uid):
+        rev = str(uuid.uuid4())
+        cur.execute("INSERT INTO tasia_sync(avatar,revision) VALUES (%s,%s) "
+                    "ON DUPLICATE KEY UPDATE revision=%s,attempted=0", (uid, rev, rev))
+        return rev
+
     def transfer(self, cur, balances, sender, receiver, amount, rid, kind):
         self.require_live()
         if not number(amount):
@@ -98,9 +105,7 @@ class Ledger:
             if cur.rowcount != 1:
                 raise ValueError("Concurrent change")
             balances[uid] = after
-            rev = str(uuid.uuid4())
-            cur.execute("INSERT INTO tasia_sync(avatar,revision) VALUES (%s,%s) "
-                        "ON DUPLICATE KEY UPDATE revision=%s,attempted=0", (uid, rev, rev))
+            self.queue_balance(cur,uid)
         self.native.journal(cur, str(uuid.uuid4()), sender, receiver, amount,
                             balances[sender], balances[receiver], f"Tasia {kind} {rid}")
 
@@ -226,13 +231,16 @@ class Ledger:
                 raise ValueError("Hold exceeded")
             self.transfer(cur, balances,row["escrow"],uid,row["held"]-charge,rid,"refund")
             self.transfer(cur, balances,row["escrow"],row["treasury"],charge,rid,"charge")
+            # A full capture moves escrow to treasury without touching the
+            # resident row. Still notify the resident after the commit.
+            receipt_revision = self.queue_balance(cur,uid) if charge else None
             cur.execute("""UPDATE tasia_holds SET state=%s, charged=%s, micros=%s, daily_free=%s,
                          monthly_free=%s, prompt_tokens=%s, completion_tokens=%s WHERE request_id=%s""",
                         (state,charge,cost,d,m,p,c,rid))
-        self.sync(uid)
+        self.sync(uid,receipt_revision,charge)
         return {"state":state,"charged":charge,"micros":cost,"balance":balances[uid],"free":d+m}
 
-    def sync(self, priority=None):
+    def sync(self, priority=None, receipt_revision=None, charge=0):
         self.require_live()
         try:
             with self.transaction() as cur:
@@ -248,7 +256,10 @@ class Ledger:
                 with self.transaction(True) as cur:
                     cur.execute("UPDATE tasia_sync SET attempted=%s WHERE avatar=%s AND revision=%s",
                                 (time.time_ns(),uid,row["revision"]))
-                if self.native.notify(uid):
+                # Retry balances silently; never replay a possibly delivered alert.
+                amount = charge if uid==priority and receipt_revision==row["revision"] else 0
+                delivered = self.native.notify(uid,amount) if amount else self.native.notify(uid)
+                if delivered:
                     with self.transaction(True) as cur:
                         cur.execute("DELETE FROM tasia_sync WHERE avatar=%s AND revision=%s",(uid,row["revision"]))
         except Exception:
