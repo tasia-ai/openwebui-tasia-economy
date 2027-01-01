@@ -93,6 +93,33 @@ def usage_db():
         yield db
 
 
+def preview_limit(v):
+    if (v.engine != "grid" or v.mode != "simulate" or not v.require_uuid_subject
+            or os.getenv("TASIA_SIMULATION_ONLY") != "1" or os.getenv("TASIA_ALLOW_LIVE") != "NO"
+            or os.getenv("TASIA_RESIDENT_ROLLOUT") != "1"):
+        return 0
+    limit = int(os.getenv("TASIA_PREVIEW_DAILY", "0"))
+    if not 0 <= limit <= 100:
+        raise ValueError("Invalid preview limit")
+    return limit
+
+
+def preview_remaining(uid, limit, consume=False):
+    with usage_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS preview (
+            avatar TEXT PRIMARY KEY, day INTEGER NOT NULL, attempts INTEGER NOT NULL)""")
+        day = int(time.time()) // 86400
+        row = db.execute("SELECT attempts FROM preview WHERE avatar=? AND day=?", (uid,day)).fetchone()
+        used = row[0] if row else 0
+        if consume:
+            if used >= limit:
+                raise ValueError("Free preview limit reached. Try again after 00:00 UTC.")
+            used += 1
+            db.execute("INSERT OR REPLACE INTO preview VALUES (?,?,?)",(uid,day,used))
+        return max(0,limit-used)
+
+
 def record_usage(rid, uid, model, estimated, prompt, completion, free, micros, currency):
     with usage_db() as db:
         db.execute("""INSERT INTO simulation VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -218,6 +245,7 @@ def completion(response, messages, live):
 
 async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, metadata, request):
     live = v.mode == "live"
+    preview = preview_limit(v)
     pmax, cmax = v.prompt_limit, data["max_tokens"]
     discount = 100 if benefit.unlimited else benefit.discount
     rates = int(model.input*1000), int(model.output*1000)
@@ -234,6 +262,19 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
                       monthly_limit=cap(v.monthly_limit,benefit.monthly_limit,monthly))
         if reservation.get("duplicate"):
             raise ValueError("Generation already reserved")
+    elif preview:
+        messages = data["messages"]
+        if len(messages)>pmax or sum(len(m["content"]) for m in messages)>pmax*8:
+            raise ValueError("Preview prompt too long. Start a new chat or shorten the message.")
+        def count_input():
+            import tiktoken
+            enc = tiktoken.get_encoding("cl100k_base")
+            return 3+sum(4+len(enc.encode_ordinary(m["content"])) for m in messages)
+        if await asyncio.to_thread(count_input)>pmax:
+            raise ValueError("Preview prompt too long. Start a new chat or shorten the message.")
+        remaining = await asyncio.to_thread(preview_remaining,uid,preview,True)
+        snapshot = {"balance":None}
+        d,m = benefit.daily_tokens,benefit.monthly_tokens
     else:
         snapshot = await gateway(v,"overview",avatar=uid)
         d = max(0,benefit.daily_tokens-snapshot["d"])
@@ -279,7 +320,10 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
         text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "
                 f"cost {v.currency}{receipt['micros']/UNIT:.6f} · debited {v.currency}{receipt['charged']} · "
                 f"balance {v.currency}{receipt['balance']}")
-        if receipt["balance"] <= v.low_balance:
+        if preview:
+            text = (f"Free preview · {remaining}/{preview} requests left today (UTC) · "
+                    f"{p+c} {'estimated' if estimated else 'reported'} tokens · no charge")
+        elif receipt["balance"] <= v.low_balance:
             text += " · Low balance"
         try:
             await emitter({"type":"status","data":{"description":text,"done":True}})

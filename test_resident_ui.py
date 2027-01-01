@@ -90,6 +90,11 @@ def main():
         data.update(revision="v3", mode="simulate")
         loc("#refresh").click()
         expect(loc("#mode")).to_have_text("Simulation")
+        data.update(preview_limit=20,preview_remaining=19,balance=0)
+        loc("#refresh").click()
+        expect(loc("#notice")).to_contain_text("19 of 20")
+        expect(loc("#preferences")).to_be_hidden()
+        expect(loc("#billing")).to_contain_text("No funds")
         assert not errors, errors
         browser.close()
 

@@ -105,11 +105,16 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
     if action != "overview":
         raise HTTPException(404)
     policy,daily,monthly = await asyncio.to_thread(grid.preferences,uid)
+    preview = grid.preview_limit(v)
+    remaining = await asyncio.to_thread(grid.preview_remaining,uid,preview) if preview else None
     try:
         snapshot = await grid.gateway(v,"overview",avatar=uid)
     except Exception:
-        raise HTTPException(503,"Wallet lookup unavailable") from None
+        if not preview:
+            raise HTTPException(503,"Wallet lookup unavailable") from None
+        snapshot = dict(balance=None,d=0,m=0,transactions=[])
     return dict(mode=v.mode,currency=v.currency,balance=snapshot["balance"],low_balance=v.low_balance,
+                preview_limit=preview,preview_remaining=remaining,
                 daily_remaining=max(0,benefit.daily_tokens-snapshot["d"]),
                 monthly_remaining=max(0,benefit.monthly_tokens-snapshot["m"]),
                 unlimited=benefit.unlimited,discount=benefit.discount,member=tier,

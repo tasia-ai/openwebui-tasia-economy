@@ -40,6 +40,25 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.args = (self.v,self.uid,"regular",self.v.benefits["regular"],self.m,{"max_tokens":20},
                      "https://provider.invalid",{},None,{"message_id":"message"},None)
 
+    async def test_preview_locked_capped_and_scoped(self):
+        os.environ["TASIA_PREVIEW_DAILY"]="2"
+        self.assertEqual(grid.preview_limit(self.v),0)
+        self.v.mode="simulate"
+        self.assertEqual(grid.preview_limit(self.v),0)
+        os.environ.update(TASIA_SIMULATION_ONLY="1",TASIA_ALLOW_LIVE="NO")
+        self.v.require_uuid_subject=True
+        self.assertEqual(grid.preview_limit(self.v),2)
+        with patch.object(grid.time,"time",return_value=86400):
+            results=await asyncio.gather(*(asyncio.to_thread(grid.preview_remaining,self.uid,2,True)
+                                           for _ in range(8)),return_exceptions=True)
+            self.assertEqual(sum(isinstance(x,ValueError) for x in results),6)
+            self.assertEqual(grid.preview_remaining(self.uid,2),0)
+            self.assertEqual(grid.preview_remaining("other",2),2)
+        with patch.object(grid.time,"time",return_value=172800):
+            self.assertEqual(grid.preview_remaining(self.uid,2),2)
+        self.v.mode="live"
+        self.assertEqual(grid.preview_limit(self.v),0)
+
     def test_scoped_consent(self):
         rev = grid.revision(self.v,"regular")
         self.assertEqual(grid.preferences(self.uid),("",0,0))

@@ -75,6 +75,15 @@ function render(data) {
   const threshold = whole(data.low_balance);
   write("notice", data.balance !== null && data.balance <= threshold ?
     `Low balance · threshold ${threshold.toLocaleString()} ${data.currency}` : "");
+  const preview = data.mode === "simulate" && data.preview_limit > 0;
+  byId("preferences").closest("section").hidden = preview;
+  byId("allowances").hidden = preview;
+  if (preview) {
+    write("mode", "Free chat preview");
+    write("notice", `${whole(data.preview_remaining)} of ${whole(data.preview_limit)} requests remaining. Resets at 00:00 UTC.`);
+    write("billing", "No funds or payment consent required. Each provider attempt counts, including failed attempts. Prices below are examples only.");
+    if (data.balance === null) write("amount", "Wallet and live history unavailable");
+  }
   write("member", text(data.member) || "Standard");
   write("discount", `${whole(data.discount)}%`);
   write("day", data.unlimited ? "Unlimited" : whole(data.daily_remaining).toLocaleString());

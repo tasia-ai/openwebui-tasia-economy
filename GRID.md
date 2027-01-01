@@ -234,6 +234,18 @@ docker run --rm --network none -e TASIA_DISPOSABLE=yes -e TASIA_ALLOW_LIVE=NO \
   -v "$PWD/smoke_webui.py:/app/backend/smoke_webui.py:ro" \
   tasia-webui:economy-v2 python -u smoke_webui.py
 ```
+## Optional free text preview
+
+`TASIA_PREVIEW_DAILY=20` allows 20 managed text attempts per verified avatar
+per UTC day, across models, without a wallet balance requirement. The counter
+is reserved atomically before provider dispatch, including failed attempts.
+Prompt checks use the cached cl100k_base encoding. Provider costs still apply
+to the operator. New signups and model permissions follow normal WebUI policy.
+The preview requires grid simulation, strict identity, rollout enabled,
+`TASIA_SIMULATION_ONLY=1` and `TASIA_ALLOW_LIVE=NO`. It never applies in live
+mode. Remove the variable or set 0 and recreate WebUI to restore simulation
+balance checks. This is not a paid plan or permission to debit wallets.
+
 ## Simulation usage reporting
 
 The admin Usage panel and resident wallet show separate simulated and live
