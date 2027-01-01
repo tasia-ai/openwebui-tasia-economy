@@ -278,6 +278,19 @@ separately. No framing or hidden reasoning. Reserve exact input plus maximum
 output. Out-of-bounds replies are rejected and refunded. Images and songs
 do not use the 20 free chats and require the separate media policy below.
 
+## Free billing questions
+
+Managed chats and regular admin chats handle direct billing questions
+before text or image generation. “How much does an image cost?” and
+“How much does a song cost?” use the configured live media rate.
+“How much does this model cost?” shows base input/output rates for an
+authorized managed model, not an estimate for a native model.
+“How many free chats do I have left?” uses the signed overview including
+pending requests. “What is my balance?” displays the signed-in avatar's
+balance in a private WebUI notification, not in message history. These
+lookups do not reserve funds or use a free chat. Private lookups require
+matching SSO and WebUI identity and are not available in channels.
+
 ## Tasia Proxy MCP and OpenAPI tools
 
 Use the existing Open WebUI external OpenAPI connection to Tasia Proxy

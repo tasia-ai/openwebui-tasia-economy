@@ -1,0 +1,74 @@
+import os
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock,patch
+
+import grid_client as grid
+import tasia_answers as answers
+from tasia_economy import Pipe
+from tasia_media import media_pipe
+
+
+class Answers(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ,TASIA_PROXY_SERVER="fixture",TASIA_MEDIA_RATE="750",
+                                     TASIA_CHAT_PLAN=grid.CHAT_PLAN))
+        self.uid=str(uuid.uuid4())
+        self.user=SimpleNamespace(model_dump=lambda:dict(id="user",role="user",email=self.uid+"@grid.example",
+            oauth={"oidc":{"sub":self.uid}}))
+        self.v=Pipe.Valves(engine="grid",mode="live",models_json='[{"id":"test","enabled":true,"input":0.25,"output":0.75}]')
+        self.module=SimpleNamespace(pipe=AsyncMock(return_value="text"),valves=self.v)
+        self.meta=dict(session_id="fixture",message_id="message",chat_id="chat",user_id="user")
+        self.gateway=self.enterContext(patch.object(grid,"gateway",return_value={
+            "balance":87654,"chat_plan":grid.CHAT_PLAN,"completed_today":12,"pending_today":2}))
+        self.enterContext(patch.object(grid,"membership",return_value=("regular",self.v.benefits["regular"],set())))
+        self.notify=self.enterContext(patch.object(answers,"notify"))
+
+    async def ask(self,text):
+        fn=media_pipe(self.module,"tasia_economy",self.user,self.meta)
+        return await fn(body={"model":"tasia_economy.MAIN.test","messages":[{"role":"user","content":text}]})
+
+    async def test_prices_are_free_and_follow_settings(self):
+        for s in ("How much does an image cost?","How much does a song cost?","Ile kosztuje obrazek?","how much cost"):
+            self.assertIn("I$112.50",await self.ask(s))
+        with patch.dict(os.environ,TASIA_MEDIA_RATE="1000"):
+            self.assertIn("I$150.00",await self.ask("Price of a song"))
+        rates=await self.ask("How much does this model cost?")
+        self.assertIn("I$0.25 input",rates)
+        self.assertIn("I$0.75 output",rates)
+        self.gateway.assert_not_called()
+        self.module.pipe.assert_not_called()
+
+    async def test_private_lookup(self):
+        self.assertIn("6 of 20",await self.ask("How many free chats do I have left?"))
+        self.gateway.assert_awaited_once_with(self.v,"overview",avatar=self.uid)
+        reply=await self.ask("What's my balance?")
+        self.assertNotIn("87,654",reply)
+        self.notify.assert_awaited_once_with(self.meta,"Available I-Grid balance: I$87,654")
+        self.assertEqual(self.gateway.await_count,2)
+        self.module.pipe.assert_not_called()
+
+    async def test_fail_closed(self):
+        self.meta["chat_id"]="channel:room"
+        await self.ask("What is my balance?")
+        self.meta["chat_id"]="chat"
+        self.meta["user_id"]="other"
+        await self.ask("What is my balance?")
+        self.meta["user_id"]="user"
+        self.uid=str(uuid.uuid4())
+        self.user=SimpleNamespace(model_dump=lambda:dict(id="user",role="user",email=self.uid+"@grid.example"))
+        await self.ask("What is my balance?")
+        self.gateway.assert_not_called()
+        self.notify.assert_not_called()
+        self.module.pipe.assert_not_called()
+
+    async def test_unavailable_does_not_spend_a_chat(self):
+        self.gateway.side_effect=TimeoutError()
+        self.assertIn("free",await self.ask("How many free chats do I have left?"))
+        self.module.pipe.assert_not_called()
+
+    def test_normal_questions(self):
+        for s in ("How much does a car cost?", "What is balance in art?", "What is Alice's balance?",
+                  "How much does a picture frame cost?", "Draw a song cover", "Write a song about prices"):
+            self.assertIsNone(answers.question(s))

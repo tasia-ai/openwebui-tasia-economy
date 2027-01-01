@@ -1,0 +1,108 @@
+"""Free, deterministic billing questions. Never call a model or reserve a hold."""
+import re
+from decimal import Decimal
+
+import grid_client as grid
+from tasia_economy import avatar, catalog
+
+WALLET = "[Tasia Wallet](/api/v1/tasia-wallet/)"
+MEDIA = re.compile(r"\b(?:images?|pictures?|photos?|drawings?|edits?|songs?|music|tracks?|audio|"
+                   r"obraz\w*|grafik\w*|zdjęci\w*|piosenk\w*|muzyk\w*|utwór|utwory)\b")
+TEXT = re.compile(r"\b(?:model\w*|chats?|messages?|tokens?|text|replies|reply|czat\w*|wiadomoś\w*|token\w*)\b")
+
+
+def question(text):
+    if not isinstance(text,str) or len(text)>200:
+        return None
+    s=" ".join(text.lower().replace("’","'").strip(" \t\r\n.?!").split())
+    s=re.sub(r"^(?:(?:hey|hi|tasia|please|can you|could you|tell me|show me|proszę|powiedz mi|pokaż mi)[, ]+)+","",s)
+    if re.fullmatch(r"(?:(?:what(?:'s| is)|check|show|how much is) )?(?:my |the )?(?:current |available )?"
+                    r"(?:(?:i-grid|grid|wallet|i\$|account) )*balance(?: in my wallet)?|how much (?:i\$|money|credit) do i have(?: left| in my wallet)?"
+                    r"|how much (?:money )?is in my wallet"
+                    r"|(?:jakie (?:jest|mam) |sprawdź )?(?:moje )?saldo(?: portfela)?|ile mam (?:i\$|pieniędzy|na koncie)",s):
+        return "balance"
+    if (re.search(r"\b(?:chats?|messages?|requests?|czat\w*|wiadomoś\w*)\b",s)
+            and re.search(r"\b(?:left|remaining|remain|free|zostało|zostalo|pozostało|darmow\w*)\b",s)
+            and re.match(r"(?:how many|what(?:'s| is)|my |free |remaining |ile |darmow)",s)):
+        return "remaining"
+    if not re.match(r"^(?:how much|what(?:'s| is| are) (?:the |your )?(?:cost|prices?|rates?|pricing)|"
+                    r"how expensive|price[s]?|cost|pricing|rates?|ile koszt\w*|jaka jest cena|cena|cennik)\b",s):
+        return None
+    if re.search(r"\b(?:frame|camera|car|salary|worth|earn|weigh|weighs|lyrics|write|explain|compare)\b",s):
+        return None
+    media,chat=bool(MEDIA.search(s)),bool(TEXT.search(s))
+    if media and re.search(r"\b(?:image|song|music) model\b",s):
+        chat=False
+    if media and not chat:
+        return "media"
+    if chat and not media:
+        return "text"
+    if media or re.fullmatch(r"(?:(?:tasia|ai) )?(?:how much(?: (?:does )?(?:it |this |tasia )?costs?)?"
+                             r"|what(?:'s| is| are) (?:the |your )?(?:cost|prices?|rates?|pricing)|cost|prices?|pricing|rates?"
+                             r"|ile koszt\w*(?: to)?|cena|cennik)",s):
+        return "both"
+    return None
+
+
+async def notify(metadata,message):
+    from open_webui.socket.main import get_event_emitter
+    emit=await get_event_emitter(metadata,update_db=False)
+    await emit({"type":"notification","data":{"type":"info","content":message}})
+
+
+def money(currency,value):
+    whole,_,fraction=format(Decimal(value),"f").partition(".")
+    return f"{currency}{whole}.{fraction.rstrip('0').ljust(2,'0')}"
+
+
+async def answer(kind,v,user,model_id,metadata):
+    """Only trusted identity supplies the wallet ID. Never echo a balance in history."""
+    try:
+        identity=user.model_dump()
+        if v.engine!="grid" or not v.require_uuid_subject or identity.get("role") not in ("admin","user"):
+            return "Grid pricing is unavailable."
+        if v.mode!="live":
+            return f"Real billing is off. See {WALLET} for current settings."
+        if kind in ("balance","remaining"):
+            if (not metadata or metadata.get("user_id")!=identity.get("id")
+                    or not metadata.get("chat_id") or metadata["chat_id"].startswith("channel:")):
+                return f"Check your private account in {WALLET}."
+            try:
+                uid=avatar(v,identity)
+            except (TypeError,ValueError,AttributeError):
+                return "Sign in with your linked I-Grid account to check your wallet or free chats."
+            if kind=="balance" and not (metadata.get("session_id") and metadata.get("message_id")):
+                return f"View your private balance in {WALLET}."
+            snapshot=await grid.gateway(v,"overview",avatar=uid)
+            if kind=="balance":
+                await notify(metadata,f"Available I-Grid balance: {v.currency}{int(snapshot['balance']):,}")
+                return f"Your balance is shown privately, not saved in this chat. {WALLET}"
+            if not grid.chat_plan(v) or snapshot.get("chat_plan")!=grid.chat_plan(v):
+                return f"Check your current allowance in {WALLET}."
+            left=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"])
+            return (f"You have **{left} of {grid.FREE_CHATS} free chats** available. "
+                    "In-progress chats already count. Resets at 00:00 UTC.")
+
+        parts=[]
+        if kind in ("text","both"):
+            if grid.chat_plan(v):
+                parts.append(f"**{grid.FREE_CHATS} free managed chats per day** (reset 00:00 UTC). "
+                             "Paid overages require opt-in.")
+            model=catalog(v.models_json).get(model_id.removeprefix("tasia_economy.")) if model_id.startswith("tasia_economy.") else None
+            if model and grid.allowed(model,*(await grid.membership(v,identity))[1:]):
+                parts.append(f"`{model.id}` per 1,000 tokens: **{money(v.currency,model.input)} input**, "
+                             f"**{money(v.currency,model.output)} output**.")
+            else:
+                parts.append("No verified managed text rate for this chat. Select a Tasia model to see its rates.")
+        if kind in ("media","both"):
+            rate=grid.media_rate(v)
+            if rate:
+                price=money(v.currency,Decimal(grid.MEDIA_TOKENS*rate)/grid.UNIT)
+                parts.append(f"**{price} per completed image, edit or song** ({grid.MEDIA_TOKENS:,} output units each). "
+                             "Separate media opt-in required; free chats don’t cover media.")
+            else:
+                parts.append("Paid media is disabled.")
+        parts.append(f"Base rates before benefits. This lookup is free. {WALLET}")
+        return "\n\n".join(parts)
+    except Exception:
+        return f"I couldn’t verify that right now. This lookup was free. Try {WALLET}."

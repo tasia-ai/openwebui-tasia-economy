@@ -15,6 +15,7 @@ from functools import wraps
 from types import SimpleNamespace
 
 import grid_client as grid
+import tasia_answers
 from grid_client import usage_db, record_media, MEDIA_TOKENS
 from tasia_economy import avatar
 
@@ -718,7 +719,11 @@ async def native_admin_image(request,user,body,metadata):
     text=text.strip()
     choice=model_request(text) if len(text)<200 else None
     uid="webui:"+user.id
-    if choice:
+    kind=tasia_answers.question(text)
+    if kind:
+        from tasia_admin import current
+        reply=await tasia_answers.answer(kind,await current(),user,body["model"],metadata)
+    elif choice:
         await resolve_proxy(user,request,metadata,"generate_image")
         reply=await select_image(uid,metadata["chat_id"],choice)
     elif not metadata.get("files") and image_candidate(text):
@@ -756,6 +761,9 @@ def media_pipe(module,pipe_id,user,metadata=None,request=None):
                 text=text[0].get("text")
             if (not any((metadata or {}).get(k) for k in ("task","subagent","internal","automation_id","tool_approval_resume"))
                     and last.get("role")=="user" and isinstance(text,str)):
+                kind=tasia_answers.question(text)
+                if kind and original.get("role","user")=="user":
+                    return await tasia_answers.answer(kind,module.valves,user,body["model"],metadata)
                 choice=model_request(text) if len(text)<200 and original.get("role","user")=="user" else None
                 if choice and not (metadata or {}).get("files"):
                     return await proxy_command(module,user,request,metadata,body,"select_image",choice)
