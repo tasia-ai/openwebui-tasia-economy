@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pymysql
 
-from grid_ledger import Ledger, UNIT, HOLD_TTL
+from grid_ledger import Ledger, UNIT, HOLD_TTL, CHAT_PLAN
 from grid_native import Native
 
 ROOT = Path(__file__).resolve().parent
@@ -151,6 +151,45 @@ class GridTests(unittest.TestCase):
         self.assertEqual(len(self.sql("SELECT UUID FROM transactions")), journal_count)
         held = self.sql("SELECT COALESCE(SUM(held),0) AS h FROM tasia_holds WHERE state='held'")
         self.assertEqual(held[0]["h"], escrow)
+
+    def test_twenty_free_then_paid(self):
+        self.config["chat_plan"]=CHAT_PLAN
+        with self.assertRaises(ValueError):
+            self.ledger.reserve(self.request())
+        def request(**opts):
+            return self.request(chat_plan=CHAT_PLAN,**opts)
+        for i in range(19):
+            q=request(consent=False,daily_tokens=100)
+            self.assertTrue(self.ledger.reserve(q)["free_chat"])
+            self.assertTrue(self.ledger.reserve(q)["duplicate"])
+            self.assertEqual(self.ledger.finish(self.uid,q["request_id"],(2,1))["micros"],0)
+        def race(q):
+            try:
+                return self.ledger.reserve(q)["free_chat"]
+            except ValueError:
+                return False
+        candidates=[request() for _ in range(4)]
+        with ThreadPoolExecutor(4) as pool:
+            results=list(pool.map(race,candidates))
+        self.assertEqual(results.count(True),1)
+        self.ledger.finish(self.uid,candidates[results.index(True)]["request_id"])
+        q=request(consent=False)
+        self.assertTrue(self.ledger.reserve(q)["free_chat"])
+        self.ledger.finish(self.uid,q["request_id"],(2,1))
+        overview=self.ledger.overview(self.uid)
+        self.assertEqual((overview["completed_today"],overview["pending_today"],overview["d"]),(20,0,0))
+        with self.assertRaises(PermissionError):
+            self.ledger.reserve(request(consent=False))
+        with self.assertRaises(ValueError):
+            self.ledger.reserve(request(daily_limit=1))
+        self.check(10,0,2,0)
+        q=request()
+        self.assertFalse(self.ledger.reserve(q)["free_chat"])
+        self.check(4,6,2,1)
+        self.ledger.finish(self.uid,q["request_id"],(1,2))
+        self.check(7,0,5,3)
+        self.sql("UPDATE tasia_holds SET created=created-86400")
+        self.assertTrue(self.ledger.reserve(request(consent=False))["free_chat"])
 
     def test_journal_and_idempotent_finish(self):
         q = self.request()

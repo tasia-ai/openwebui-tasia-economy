@@ -13,7 +13,7 @@ import httpx
 import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from grid_ledger import quote, UNIT
+from grid_ledger import quote, UNIT, CHAT_PLAN, FREE_CHATS
 
 MEDIA_TOKENS = 150_000
 
@@ -104,12 +104,12 @@ def preview_limit(v):
     return limit
 
 
-def preview_remaining(uid, limit, consume=False):
+def preview_remaining(uid, limit, consume=False, day=None):
     with usage_db() as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS preview (
             avatar TEXT PRIMARY KEY, day INTEGER NOT NULL, attempts INTEGER NOT NULL)""")
-        day = int(time.time()) // 86400
+        day = int(time.time()) // 86400 if day is None else day
         row = db.execute("SELECT attempts FROM preview WHERE avatar=? AND day=?", (uid,day)).fetchone()
         used = row[0] if row else 0
         if consume:
@@ -118,6 +118,11 @@ def preview_remaining(uid, limit, consume=False):
             used += 1
             db.execute("INSERT OR REPLACE INTO preview VALUES (?,?,?)",(uid,day,used))
         return max(0,limit-used)
+
+
+def release_preview(uid,day):
+    with usage_db() as db:
+        db.execute("UPDATE preview SET attempts=attempts-1 WHERE avatar=? AND day=? AND attempts>0",(uid,day))
 
 
 def record_usage(rid, uid, model, estimated, prompt, completion, free, micros, currency):
@@ -183,7 +188,27 @@ def allowed(model, benefit, groups):
 def revision(v, tier):
     data = v.model_dump(mode="json", exclude={"previous_json","rules","discovery_minutes"})
     data["tier"] = tier
+    data["chat_plan"] = chat_plan(v)
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def chat_plan(v):
+    plan = os.getenv("TASIA_CHAT_PLAN","") if v.engine=="grid" and v.mode=="live" else ""
+    if plan not in ("", CHAT_PLAN):
+        raise ValueError("Invalid chat plan")
+    return plan
+
+
+def tariff_tokens(parts, maximum):
+    """Contract units: cl100k_base over each text separately, no framing or hidden reasoning."""
+    import tiktoken
+    enc = tiktoken.get_encoding("cl100k_base")
+    if len(parts)>maximum or sum(len(s) for s in parts)>maximum*128:
+        raise ValueError("Text limit exceeded")
+    count=sum(len(enc.encode_ordinary(s)) for s in parts)
+    if not 0<count<=maximum:
+        raise ValueError("Text limit exceeded")
+    return count
 
 
 def cap(*values):
@@ -199,7 +224,7 @@ def request_id(uid, model, metadata, request):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, model, key])))
 
 
-def completion(response, messages, live):
+def completion(response, messages, live, tariff=None):
     """Some compatible servers send SSE even when stream=false."""
     usage = None
     if response.headers.get("content-type","").split(";")[0].strip().lower() == "text/event-stream":
@@ -233,6 +258,9 @@ def completion(response, messages, live):
         usage = result.get("usage")
     if not isinstance(answer,str) or not answer.strip():
         raise ValueError("Empty provider response")
+    if tariff is not None:
+        prompt,maximum = tariff
+        return answer,prompt,tariff_tokens([answer],maximum),False
     if usage is None or usage == {}:
         if live:
             raise ValueError("Verified usage required")
@@ -252,12 +280,29 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
     policy, daily, monthly = await asyncio.to_thread(preferences, uid)
     rid = request_id(uid, model.key, metadata, request) if live else str(uuid.uuid4())
     ref = dict(avatar=uid, request_id=rid)
+    plan = chat_plan(v)
+    tariff = None
     if live:
+        consent = policy == revision(v,tier)
+        if plan:
+            pmax = await asyncio.to_thread(tariff_tokens,[m["content"] for m in data["messages"]],pmax)
+            tariff = (pmax,cmax)
+            status = await gateway(v,"overview",avatar=uid)
+            if status.get("chat_plan")!=plan:
+                raise ValueError("Billing plan unavailable. No charge.")
+            if status["completed_today"]<FREE_CHATS:
+                if status["completed_today"]+status["pending_today"]>=FREE_CHATS:
+                    raise ValueError("Your last free chat is still in progress. Try again shortly.")
+                consent = False
+            elif not consent and quote(pmax,cmax,max(0,benefit.daily_tokens-status["d"]),
+                    max(0,benefit.monthly_tokens-status["m"]),*rates,discount)[2]:
+                raise ValueError("20 free chats used. Review rates and opt in at /api/v1/tasia-wallet/ or wait until 00:00 UTC.")
         reservation = await gateway(v, "reserve", **ref, model=model.key, treasury=v.treasury,
+                      chat_plan=plan,
                       input_rate=rates[0], output_rate=rates[1], discount=discount,
                       prompt_tokens=pmax, completion_tokens=cmax,
                       daily_tokens=benefit.daily_tokens, monthly_tokens=benefit.monthly_tokens,
-                      minimum_balance=v.minimum_balance, consent=policy == revision(v,tier),
+                      minimum_balance=v.minimum_balance, consent=consent,
                       daily_limit=cap(v.daily_limit,benefit.daily_limit,daily),
                       monthly_limit=cap(v.monthly_limit,benefit.monthly_limit,monthly))
         if reservation.get("duplicate"):
@@ -272,7 +317,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
             return 3+sum(4+len(enc.encode_ordinary(m["content"])) for m in messages)
         if await asyncio.to_thread(count_input)>pmax:
             raise ValueError("Preview prompt too long. Start a new chat or shorten the message.")
-        remaining = await asyncio.to_thread(preview_remaining,uid,preview,True)
+        preview_day = int(time.time())//86400
+        remaining = await asyncio.to_thread(preview_remaining,uid,preview,True,preview_day)
         snapshot = {"balance":None}
         d,m = benefit.daily_tokens,benefit.monthly_tokens
     else:
@@ -283,15 +329,19 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
         if ceiling and snapshot["balance"] < v.minimum_balance+(ceiling+UNIT-1)//UNIT:
             raise ValueError("Insufficient wallet funds")
     try:
+        if plan and reservation.get("chat_plan")!=plan:
+            raise ValueError("Incompatible reservation")
         async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
             response = await asyncio.wait_for(client.post(base+"/chat/completions",
                                               json=data, headers=headers), timeout=180)
             response.raise_for_status()
-        answer,p,c,estimated = await asyncio.to_thread(completion,response,data.get("messages",[]),live)
+        answer,p,c,estimated = await asyncio.to_thread(completion,response,data.get("messages",[]),live,tariff)
         if (type(p) is not int or type(c) is not int or not 0<p<=pmax or not 0<=c<=cmax
                 or not isinstance(answer,str) or not answer):
             raise ValueError()
     except BaseException as exc:
+        if preview:
+            await asyncio.shield(asyncio.to_thread(release_preview,uid,preview_day))
         if live:
             try:
                 await asyncio.shield(gateway(v,"refund",**ref))
@@ -317,6 +367,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
             await asyncio.to_thread(record_usage,rid,uid,model.key,estimated,p,c,fd+fm,micros,v.currency)
     if emitter:
         label = "simulate (estimated tokens and cost)" if estimated else v.mode
+        if plan:
+            label = "Daily free chat" if reservation["free_chat"] else "Live · metered text"
         text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "
                 f"cost {v.currency}{receipt['micros']/UNIT:.6f} · debited {v.currency}{receipt['charged']} · "
                 f"balance {v.currency}{receipt['balance']}")

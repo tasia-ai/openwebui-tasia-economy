@@ -59,6 +59,30 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.v.mode="live"
         self.assertEqual(grid.preview_limit(self.v),0)
 
+    async def test_daily_plan_requires_fresh_consent_for_overage(self):
+        old=grid.revision(self.v,"regular")
+        os.environ["TASIA_CHAT_PLAN"]=grid.CHAT_PLAN
+        self.assertNotEqual(old,grid.revision(self.v,"regular"))
+        self.args[5]["messages"]=[{"content":"fixture"}]
+        status=dict(chat_plan=grid.CHAT_PLAN,completed_today=20,pending_today=0,d=0,m=0)
+        grid.preferences(self.uid,(old,0,0))
+        with patch.object(grid,"tariff_tokens",return_value=1),patch.object(grid,"gateway",return_value=status) as wallet, \
+             patch.object(httpx.AsyncClient,"post") as provider:
+            with self.assertRaisesRegex(ValueError,"opt in"):
+                await grid.run_grid(*self.args)
+            provider.assert_not_awaited()
+            self.assertEqual(wallet.await_count,1)
+        grid.preferences(self.uid,(grid.revision(self.v,"regular"),0,0))
+        for used in (19,20):
+            response=httpx.Response(200,request=httpx.Request("POST","https://fixture.invalid"),
+                                    json={"choices":[{"message":{"content":"ok"}}]})
+            replies=[status|dict(completed_today=used),dict(chat_plan=grid.CHAT_PLAN,free_chat=used<20),dict(state="paid")]
+            with patch.object(grid,"tariff_tokens",side_effect=[3,1]),patch.object(grid,"gateway",side_effect=replies) as wallet, \
+                 patch.object(httpx.AsyncClient,"post",return_value=response):
+                self.assertEqual(await grid.run_grid(*self.args),"ok")
+                self.assertEqual(wallet.await_args_list[1].kwargs["consent"],used==20)
+                self.assertEqual(wallet.await_args_list[2].kwargs["completion_tokens"],1)
+
     def test_scoped_consent(self):
         rev = grid.revision(self.v,"regular")
         self.assertEqual(grid.preferences(self.uid),("",0,0))

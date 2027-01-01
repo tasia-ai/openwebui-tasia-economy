@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 
 UNIT = 1_000_000
 HOLD_TTL = 900
+CHAT_PLAN = "text20-cl100k-v1"
+FREE_CHATS = 20
 PUBLIC = "model,created,state,held,charged,micros,prompt_tokens,completion_tokens"
 
 
@@ -103,17 +105,21 @@ class Ledger:
                             balances[sender], balances[receiver], f"Tasia {kind} {rid}")
 
     @staticmethod
-    def usage(cur, uid):
-        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    def usage(cur, uid, now=None):
+        now = int(time.time()) if now is None else now
+        today = datetime.fromtimestamp(now,timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         cur.execute("""SELECT
+          COUNT(IF(created >= %s AND state='paid',1,NULL)) AS completed_today,
+          COUNT(IF(created >= %s AND state='held',1,NULL)) AS pending_today,
           COALESCE(SUM(IF(created >= %s,daily_free,0)),0) AS d,
           COALESCE(SUM(IF(created >= %s,monthly_free,0)),0) AS m,
           COALESCE(SUM(IF(created >= %s OR state='held',IF(state='held',held*1000000,micros),0)),0) AS day_cost,
           COALESCE(SUM(IF(created >= %s OR state='held',IF(state='held',held*1000000,micros),0)),0) AS month_cost,
           COALESCE(SUM(micros),0) AS lifetime
           FROM tasia_holds WHERE avatar=%s AND state IN ('paid','held')""",
-                    (int(today.timestamp()), int(today.replace(day=1).timestamp()),
-                     int(time.time())-86400, int(time.time())-2592000, uid))
+                    (int(today.timestamp()),int(today.timestamp()),
+                     int(today.timestamp()), int(today.replace(day=1).timestamp()),
+                     now-86400, now-2592000, uid))
         return {k:int(v) for k,v in cur.fetchone().items()}
 
     def overview(self, uid):
@@ -124,6 +130,7 @@ class Ledger:
             result["installed"] = bool(cur.fetchone()["n"])
             if result["installed"]:
                 result.update(self.usage(cur, uid))
+                result["chat_plan"] = self.config.get("chat_plan","")
                 cur.execute(f"SELECT {PUBLIC} FROM tasia_holds WHERE avatar=%s ORDER BY created DESC LIMIT 100", (uid,))
                 result["transactions"] = list(cur.fetchall())
             return result
@@ -142,6 +149,9 @@ class Ledger:
 
     def reserve(self, q):
         self.require_live()
+        plan = self.config.get("chat_plan","")
+        if plan not in ("", CHAT_PLAN) or q.get("chat_plan","") != plan:
+            raise ValueError("Chat plan mismatch")
         uid, rid = canonical(q["avatar"]), canonical(q["request_id"])
         if q["treasury"] != self.config["treasury"]:
             raise ValueError("Treasury mismatch")
@@ -150,17 +160,25 @@ class Ledger:
             cur.execute("SELECT * FROM tasia_holds WHERE request_id=%s FOR UPDATE",(rid,))
             existing = cur.fetchone()
             if existing:
-                if existing["state"]!="held" or any(existing[k] != q[k] for k in (
-                        "avatar","model","prompt_tokens","completion_tokens","discount",
+                if existing["state"]!="held" or (not plan and existing["discount"]!=q["discount"]) or any(existing[k] != q[k] for k in (
+                        "avatar","model","prompt_tokens","completion_tokens",
                         "input_rate","output_rate","treasury")):
                     raise ValueError("Request conflict")
                 return {"duplicate":True,"held":existing["held"],"balance":balances[uid]}
-            usage = self.usage(cur, uid)
+            now = int(time.time())
+            usage = self.usage(cur, uid, now)
             p, c = number(q["prompt_tokens"], 2_000_000), number(q["completion_tokens"], 100000)
             i, o = number(q["input_rate"],100_000_000), number(q["output_rate"],100_000_000)
             discount = number(q["discount"], 100)
             daily = max(0, number(q["daily_tokens"])-usage["d"])
             monthly = max(0, number(q["monthly_tokens"])-usage["m"])
+            free_chat = bool(plan and usage["completed_today"] < FREE_CHATS)
+            if free_chat:
+                # Never turn an outstanding free request into a paid overage.
+                if usage["completed_today"] + usage["pending_today"] >= FREE_CHATS:
+                    raise ValueError("Last free chat in progress")
+                daily = monthly = 0
+                discount = 100
             d, m, cost = quote(p,c,daily,monthly,i,o,discount)
             hold = (cost+UNIT-1)//UNIT
             if cost and q.get("consent") is not True:
@@ -176,10 +194,13 @@ class Ledger:
               (request_id,avatar,escrow,treasury,model,created,state,held,daily_free,monthly_free,
                prompt_tokens,completion_tokens,input_rate,output_rate,discount)
               VALUES (%s,%s,%s,%s,%s,%s,'held',%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (rid,uid,escrow,q["treasury"],q["model"],int(time.time()),hold,d,m,p,c,i,o,discount))
+                        (rid,uid,escrow,q["treasury"],q["model"],now,hold,d,m,p,c,i,o,discount))
             self.transfer(cur, balances,uid,escrow,hold,rid,"hold")
         self.sync(uid)
-        return {"balance":balances[uid],"held":hold}
+        result = {"balance":balances[uid],"held":hold}
+        if plan:
+            result.update(chat_plan=plan,free_chat=free_chat)
+        return result
 
     def finish(self, uid, rid, tokens=None, abandoned=False):
         self.require_live()

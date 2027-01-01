@@ -105,6 +105,7 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
     if action != "overview":
         raise HTTPException(404)
     policy,daily,monthly = await asyncio.to_thread(grid.preferences,uid)
+    plan = grid.chat_plan(v)
     preview = grid.preview_limit(v)
     remaining = await asyncio.to_thread(grid.preview_remaining,uid,preview) if preview else None
     try:
@@ -113,7 +114,11 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         if not preview:
             raise HTTPException(503,"Wallet lookup unavailable") from None
         snapshot = dict(balance=None,d=0,m=0,transactions=[])
+    if plan and snapshot.get("chat_plan")!=plan:
+        raise HTTPException(503,"Chat plan mismatch")
     return dict(mode=v.mode,currency=v.currency,balance=snapshot["balance"],low_balance=v.low_balance,
+                free_chats=grid.FREE_CHATS if plan else 0,
+                chats_remaining=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"]) if plan else 0,
                 preview_limit=preview,preview_remaining=remaining,
                 daily_remaining=max(0,benefit.daily_tokens-snapshot["d"]),
                 monthly_remaining=max(0,benefit.monthly_tokens-snapshot["m"]),

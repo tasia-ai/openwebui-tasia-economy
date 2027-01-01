@@ -81,8 +81,15 @@ function render(data) {
   if (preview) {
     write("mode", "Free chat preview");
     write("notice", `${whole(data.preview_remaining)} of ${whole(data.preview_limit)} requests remaining. Resets at 00:00 UTC.`);
-    write("billing", "No funds or payment consent required. Each provider attempt counts, including failed attempts. Prices below are examples only.");
+    write("billing", "No funds or payment consent required. Failed provider requests release their slots. Prices below are examples only.");
     if (data.balance === null) write("amount", "Wallet and live history unavailable");
+  }
+  if (data.mode === "live" && data.free_chats) {
+    write("mode", "20 free chats per day");
+    write("billing", `${whole(data.chats_remaining)} of ${whole(data.free_chats)} free chats available across all models. ` +
+      "Resets at 00:00 UTC. Pending chats reserve slots. After that, paid requests require your consent. " +
+      "Rates below apply to cl100k_base tokens counted separately for each input message (including history and system text) " +
+      "and the returned answer. A temporary hold covers input and maximum output; unused funds are returned. Fractional costs carry forward.");
   }
   write("member", text(data.member) || "Standard");
   write("discount", `${whole(data.discount)}%`);

@@ -10,7 +10,7 @@ def main():
     origin = "https://resident.invalid/"
     hostile = "<img src=x onerror=alert(1)>"
     data = dict(
-        mode="live", currency="L$", balance=7, low_balance=10,
+        mode="live", currency="L$", balance=7, low_balance=10,free_chats=20,chats_remaining=1,
         daily_remaining=50, monthly_remaining=130, unlimited=False,
         discount=10, member=hostile, consent=False, daily_limit=0,
         monthly_limit=100, revision="v1",
@@ -56,6 +56,8 @@ def main():
         page.goto(origin + "resident.html")
         loc = page.locator
         expect(loc("#notice")).to_contain_text("Low balance")
+        expect(loc("#billing")).to_contain_text("1 of 20")
+        expect(loc("#billing")).to_contain_text("require your consent")
         expect(loc("#history")).to_contain_text("0.500001")
         expect(loc("#simulation")).to_contain_text("20 tokens")
         expect(loc("#simulation")).to_contain_text("Images · 1 completed")

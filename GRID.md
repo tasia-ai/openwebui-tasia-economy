@@ -150,7 +150,7 @@ POST origin, no embedded token. Changes persist in Function Valves.
   authorized system model for titles and tags. Supply WebUI message IDs or an
   `Idempotency-Key` for live clients. Do not generate a new key on retry.
   The grid client buffers JSON or complete OpenAI-style SSE responses. In
-  simulation only, a missing usage record triggers a labeled local token estimate
+  the default provider-metered plan, a missing usage record triggers a labeled local token estimate in simulation
   using the WebUI `tiktoken` cache. Never settle an estimate: live mode discards
   such responses and refunds the hold. Confirm provider usage before rollout.
 
@@ -234,11 +234,37 @@ docker run --rm --network none -e TASIA_DISPOSABLE=yes -e TASIA_ALLOW_LIVE=NO \
   -v "$PWD/smoke_webui.py:/app/backend/smoke_webui.py:ro" \
   tasia-webui:economy-v2 python -u smoke_webui.py
 ```
+## Optional live text plan: 20 free chats per UTC day
+
+Set `chat_plan` in the private gateway configuration and `TASIA_CHAT_PLAN`
+in WebUI to `text20-cl100k-v1` together. Deploy the new ledger before the
+client. Mismatches reject reservations. These settings do not unlock billing.
+Never enable live operations without the settlement prerequisites above.
+
+The grid ledger is authoritative. Each avatar's first 20 successful managed
+text requests across models are free, using the UTC day of reservation.
+Each in-flight free request occupies a slot; the next request must wait
+if all remaining slots are pending. Voids release their slots. Free requests
+reserve no currency and do not spend membership token allowances. A grid
+wallet must exist even for free live requests. Simulation history is not
+imported into the financial ledger. Live `paid` means successfully settled;
+free completions have zero micros and zero charge.
+
+From request 21, normal rates, membership allowances and spending limits
+apply. A potential debit requires resident opt-in to the current plan and
+prices. The plan defines its own unit, **not** an estimate of provider usage:
+sum `cl100k_base.encode_ordinary` lengths separately for all text messages
+sent (including system text and history), and count returned answer text
+separately. No framing or hidden reasoning. Reserve exact input plus maximum
+output. Out-of-bounds replies are rejected and refunded. Images and songs
+remain separate reporting events; this plan does not debit media fees.
+
 ## Optional free text preview
 
-`TASIA_PREVIEW_DAILY=20` allows 20 managed text attempts per verified avatar
+`TASIA_PREVIEW_DAILY=20` allows 20 managed text requests per verified avatar
 per UTC day, across models, without a wallet balance requirement. The counter
-is reserved atomically before provider dispatch, including failed attempts.
+is reserved atomically before provider dispatch. Provider failures release
+their slot; an interrupted process may leave a slot occupied until midnight.
 Prompt checks use the cached cl100k_base encoding. Provider costs still apply
 to the operator. New signups and model permissions follow normal WebUI policy.
 The preview requires grid simulation, strict identity, rollout enabled,
