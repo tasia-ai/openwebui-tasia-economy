@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch,AsyncMock
 from types import SimpleNamespace
 import os
+import sys
 import uuid
 from tasia_economy import Pipe
 from pathlib import Path
@@ -12,6 +13,91 @@ import tasia_media as media
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interactive_prompt_choice(self):
+        ask=AsyncMock()
+        meta=dict(user_id="u",chat_id="c",session_id="s",message_id="m")
+        socket=SimpleNamespace(get_event_call=AsyncMock(return_value=ask))
+        with patch.dict(sys.modules,{"open_webui.socket.main":socket}):
+            for operation in media.PROXY_TOOLS:
+                key="description" if operation=="generate_music" else "prompt"
+                params={key:"a portrait"}
+                for label in ("Enhance my prompt","Use original","Cancel","unexpected"):
+                    ask.return_value=dict(status="answered",answers=dict(prompt=dict(type="option",label=label)))
+                    result=await media.choose_prompt(meta,operation,params)
+                    event=ask.await_args.args[0]
+                    self.assertEqual(event["type"],"request:user_input")
+                    if label=="Enhance my prompt":
+                        extra=event["data"]["questions"][0]["options"][0]["description"].removeprefix("Append: ")
+                        self.assertEqual(result[key],"a portrait\n\n"+extra)
+                    elif label=="Use original":
+                        self.assertEqual(result,params)
+                    else:
+                        self.assertIsNone(result)
+                ask.return_value={"error":"disconnected"}
+                self.assertIsNone(await media.choose_prompt(meta,operation,params))
+
+    async def test_edit_route_and_music(self):
+        module=SimpleNamespace(pipe=AsyncMock(return_value="text"))
+        with patch.dict(os.environ,TASIA_PROXY_SERVER="fixture"), \
+             patch.object(media,"proxy_command",return_value="media") as call:
+            for text,attached,op in [
+                ("!edit change sky",False,"edit_image"),("!img2img a castle",True,"edit_image"),
+                ("!image a castle",True,"edit_image"),("!image a castle",False,"generate_image"),
+                ("Change the sky to blue",True,"edit_image"),("Zmień tło",True,"edit_image"),
+                ("Edit the previous image",False,"edit_image"),("Generate a song about snow",False,"generate_music"),
+                ("!song ambient music",False,"generate_music"),("Describe this image",True,None),
+                ("How do I edit this picture?",True,None)]:
+                content=[dict(type="text",text=text)]
+                if attached:
+                    content.append(dict(type="image_url",image_url={"url":"data:image/png;base64,fixture"}))
+                fn=media.media_pipe(module,"tasia_economy",{}, {})
+                call.reset_mock()
+                result=await fn(body={"messages":[{"role":"user","content":content}]})
+                self.assertEqual(result,"media" if op else "text",text)
+                if op:
+                    self.assertEqual(call.await_args.args[5],op)
+                else:
+                    call.assert_not_called()
+
+    async def test_edit_source_ownership(self):
+        file_id=str(uuid.uuid4())
+        url=f"/api/v1/files/{file_id}/content"
+        body=dict(messages=[dict(role="assistant",content=f"![image]({url})"),dict(role="user",content="!edit blue")])
+        lookup=AsyncMock(return_value=None)
+        models=SimpleNamespace(Files=SimpleNamespace(get_file_by_id_and_user_id=lookup))
+        user=SimpleNamespace(id="owner")
+        with patch.dict(sys.modules,{"open_webui.models.files":models}),patch.object(media,"checked_image",return_value="safe") as read:
+            for bad in ("last","https://example.org/a.png",url):
+                with self.assertRaises(ValueError):
+                    await media.edit_source(user,{"files":[dict(type="image",url=bad)]},body)
+            lookup.assert_awaited_once_with(file_id,"owner")
+            read.assert_not_called()
+            lookup.return_value=SimpleNamespace(path="owned")
+            self.assertEqual(await media.edit_source(user,{},body),"safe")
+            read.assert_called_once_with(url,"owned")
+
+    async def test_edit_cancel_and_generation(self):
+        fn=self.proxy("edit_image",AsyncMock())
+        permission=SimpleNamespace(requires_tool_approval=AsyncMock(return_value=True))
+        with patch.dict(sys.modules,{"open_webui.utils.tool_permissions":permission}), \
+             patch.object(media,"resolve_proxy",return_value={"callable":fn}), \
+             patch.object(media,"edit_source",return_value="private-pixels"), \
+             patch.object(media,"choose_prompt",return_value=None) as choice, \
+             patch.object(media,"confirm_image",return_value=True) as approval, \
+             patch.object(media,"mcp_call") as render, \
+             patch.object(media,"save_mcp_image",return_value="/api/v1/files/test/content"):
+            async def edit():
+                return await media.run_media(None,None,{},{}, "edit_image",{"prompt":"blue"},"u",True)
+            self.assertIn("No charge",await edit())
+            approval.assert_not_called()
+            render.assert_not_called()
+            choice.return_value=choice.await_args.args[2]
+            self.assertIn("![image]",await edit())
+            self.assertNotIn("private-pixels",str(approval.await_args))
+            self.assertEqual(render.await_args.args[2:],
+                ("edit_image",dict(prompt="blue",image="private-pixels",mode="img2img",model="flux2-klein-4b")))
+            self.assertEqual(grid.usage_report()["media"],[dict(kind="image",items=1,tokens=150000)])
+
     def test_select_renderer(self):
         examples=[
             ("Draw a lighthouse using Flux 9B","Draw a lighthouse","flux2-klein-9b"),

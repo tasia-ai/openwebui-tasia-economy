@@ -1,5 +1,7 @@
 """Reserve before media generation; settle completed outputs only."""
 import asyncio
+import base64
+import io
 import copy
 import inspect
 import logging
@@ -282,7 +284,7 @@ def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
             raise ValueError("Media server configuration changed")
         who=await actor(user)
         if via_mcp:
-            if operation!="generate_image" or not connection.get("key"):
+            if operation not in ("generate_image","edit_image") or not connection.get("key"):
                 raise ValueError("MCP image tool unavailable.")
             async def render():
                 raw=await mcp_call(origin,connection["key"],operation,params)
@@ -300,7 +302,7 @@ def proxy_tool(fn,user,request,metadata,server_id,operation,server,connection):
     async def tracked(**params):
         return await dispatch(params,False)
     tracked.tasia_proxy_operation=operation
-    if operation=="generate_image":
+    if operation in ("generate_image","edit_image"):
         tracked.tasia_mcp_image=lambda params:dispatch(params,True)
     return tracked
 
@@ -360,6 +362,115 @@ async def wants_image(model,text):
         return False
 
 
+def enhancement(operation,text):
+    if operation=="generate_music":
+        extra="Develop a clear instrumental motif, introduce layers gradually, balance the mix and resolve with a natural ending."
+    elif operation=="edit_image":
+        extra="Preserve the source composition, identity and unrelated details. Match lighting, perspective and edges around the requested changes."
+    elif re.search(r"\b(logo|icon|sticker|vector)\b",text,re.I):
+        extra="Use a strong silhouette, clean contours and balanced negative space. Keep the design legible at small sizes."
+    elif re.search(r"\b(portrait|face|portret)\b",text,re.I):
+        extra="Keep facial features expressive, lighting coherent and the background subordinate to the subject."
+    else:
+        extra="Use a clear focal point, deliberate framing, coherent lighting and a harmonious palette consistent with the requested style."
+    return extra if len(text)+2+len(extra)<=2000 else ""
+
+
+async def choose_prompt(metadata,operation,params):
+    """Use a user question, not a tool permission that can be auto-approved."""
+    if not metadata or not all(metadata.get(k) for k in ("user_id","session_id","chat_id","message_id")):
+        return None
+    from open_webui.socket.main import get_event_call
+    ask=await get_event_call(metadata)
+    key="description" if operation=="generate_music" else "prompt"
+    extra=enhancement(operation,params[key])
+    target=params.get("model") or ("ACE-Step instrumental" if key=="description" else "local default")
+    title={"edit_image":"Image edit / img2img","generate_image":"New image","generate_music":"Music"}[operation]
+    options={"Use original":"Keep your exact prompt.","Cancel":"Stop without generating or charging."}
+    if extra:
+        options={"Enhance my prompt":"Append: "+extra,**options}
+    question=dict(id="prompt",header=title,allow_other=False,
+        question=f"{target} — "+("Would you like me to enhance your prompt for free?" if extra else
+            "Your prompt is near the length limit. Use it unchanged?"),
+        options=[dict(label=k,description=v) for k,v in options.items()])
+    result=await ask({"type":"request:user_input","data":{"questions":[question],"allow_other":False}})
+    if not isinstance(result,dict) or result.get("status")!="answered" or result.get("error"):
+        return None
+    answer=(result.get("answers") or {}).get("prompt")
+    if not isinstance(answer,dict) or answer.get("type")!="option":
+        return None
+    if answer.get("label")=="Use original":
+        return params
+    if extra and answer.get("label")=="Enhance my prompt":
+        return {**params,key:params[key]+"\n\n"+extra}
+    return None
+
+
+def image_sources(message):
+    if not isinstance(message,dict):
+        return []
+    sources=[]
+    for f in message.get("files") or []:
+        if isinstance(f,dict) and (f.get("type")=="image" or str(f.get("content_type","")).startswith("image/")):
+            sources.append(f.get("url") or f.get("id") or "")
+    content=message.get("content")
+    if not sources and isinstance(content,list):
+        for part in content:
+            if isinstance(part,dict) and part.get("type") in ("image_url","input_image"):
+                url=part.get("image_url")
+                sources.append(url.get("url") if isinstance(url,dict) else url)
+    return sources
+
+
+def checked_image(source,path=None):
+    from PIL import Image
+    limit=12*1024**2
+    if path:
+        from open_webui.storage.provider import Storage
+        with open(Storage.get_file(path),"rb") as file:
+            data=file.read(limit+1)
+    else:
+        if len(source)>limit*4//3+64 or not re.match(r"^data:image/(?:png|jpeg|webp);base64,",source):
+            raise ValueError("Invalid image.")
+        data=base64.b64decode(source.split(",",1)[1],validate=True)
+    if not 1024<=len(data)<=limit:
+        raise ValueError("Invalid image size.")
+    with Image.open(io.BytesIO(data),formats=["PNG","JPEG","WEBP"]) as img:
+        if img.width*img.height>20000000 or getattr(img,"is_animated",False):
+            raise ValueError("Unsupported image.")
+        fmt=img.format.lower()
+        img.verify()
+    return f"data:image/{fmt};base64,"+base64.b64encode(data).decode("ascii")
+
+
+async def edit_source(user,metadata,body):
+    messages=body.get("messages") or []
+    sources=(image_sources(metadata.get("user_message")) or image_sources(messages[-1] if messages else {})
+             or image_sources(metadata))
+    if not sources:
+        # Never pass the proxy's process-wide "last" shortcut or arbitrary URLs.
+        for m in reversed(messages[:-1]):
+            if m.get("role")=="assistant" and isinstance(m.get("content"),str):
+                sources=re.findall(r"!\[[^\]]*\]\((/api/v1/files/[0-9a-f-]{36}/content)\)",m["content"])
+                if sources:
+                    break
+    if len(sources)!=1 or not isinstance(sources[0],str):
+        raise ValueError("Attach one image to edit. No charge.")
+    source=sources[0]
+    path=None
+    if not source.startswith("data:"):
+        from open_webui.models.files import Files
+        match=re.fullmatch(r"(?:/api/v1/files/([0-9a-f-]{36})/content(?:\?[^#]*)?|([0-9a-f-]{36}))",source)
+        file=await Files.get_file_by_id_and_user_id(match[1] or match[2],user.id) if match else None
+        if not file or not file.path:
+            raise ValueError("Please attach an image you own. No charge.")
+        path=file.path
+    try:
+        return await asyncio.to_thread(checked_image,source,path)
+    except Exception:
+        raise ValueError("Attach a still PNG, JPEG or WebP (1 KB–12 MB, up to 20 MP). No charge.") from None
+
+
 async def proxy_command(module,user,request,metadata,body,operation,prompt,natural=False):
     """Resolve the actual OpenAPI tool through WebUI ACLs."""
     from tasia_economy import catalog
@@ -378,19 +489,28 @@ async def proxy_command(module,user,request,metadata,body,operation,prompt,natur
         await resolve_proxy(user,request,metadata,"generate_image")
         return await select_image(uid,chat,prompt)
     params={"description":prompt,"instrumental":True} if operation=="generate_music" else image_params(prompt)
-    if natural and not await wants_image(model,params["prompt"]):
+    if natural and operation=="generate_image" and not await wants_image(model,params["prompt"]):
         return None
-    return await run_media(user,request,metadata,body,operation,params,uid,natural and v.mode=="live")
+    return await run_media(user,request,metadata,body,operation,params,uid,v.mode=="live")
 
 
 async def run_media(user,request,metadata,body,operation,params,uid,confirm_required):
     from open_webui.utils.tool_permissions import requires_tool_approval
     chat=(metadata or {}).get("chat_id")
     tool=await resolve_proxy(user,request,metadata,operation)
-    if operation=="generate_image" and "model" not in params and chat:
+    if operation in ("generate_image","edit_image") and "model" not in params and chat:
         selected=await asyncio.to_thread(renderer,uid,chat)
-        if selected:
+        if selected and (operation=="generate_image" or selected.startswith("flux2-") or selected=="z-image"):
             params["model"]=selected
+    if operation=="edit_image":
+        params.setdefault("model","flux2-klein-4b")
+        if params["model"] not in IMAGE_MODELS or not (params["model"].startswith("flux2-") or params["model"]=="z-image"):
+            return "Edits require a local Flux 2 or Z-Image model. No image was sent or generated."
+        params["mode"]="img2img"
+        source=await edit_source(user,metadata,body)
+    params=await choose_prompt(metadata,operation,params)
+    if params is None:
+        return "Generation cancelled. No charge."
     if "model" in params and params["model"] not in IMAGE_MODELS:
         return await external_image(user,request,metadata,params)
     fn=tool["callable"]
@@ -398,7 +518,9 @@ async def run_media(user,request,metadata,body,operation,params,uid,confirm_requ
     if confirm_required or await requires_tool_approval(body,metadata or {},call,tool,params):
         if not await confirm_image(metadata,operation,params,call["call_id"]):
             return "Generation cancelled. No charge."
-    if operation=="generate_image":
+    if operation=="edit_image":
+        params={**params,"image":source}
+    if operation in ("generate_image","edit_image"):
         url=await fn.tasia_mcp_image(params)
         return f"![image]({url})"
     value=await fn(**params)
@@ -786,6 +908,22 @@ async def stream_managed(module,args,kwargs):
         await asyncio.gather(task,return_exceptions=True)
 
 
+def media_intent(text,attached):
+    match=re.fullmatch(r"!(image|song|music|edit|img2img)\s+(.+)",text,re.DOTALL|re.I)
+    if match:
+        command=match[1].lower()
+        op=("generate_music" if command in ("music","song") else
+            "generate_image" if command=="image" and not attached else "edit_image")
+        return op,match[2].strip()
+    lead=r"^(?:(?:tasia|please|can you|could you|proszę|czy możesz)[, !]+)*"
+    if re.match(lead+r"(?:generate|create|make|compose|wygeneruj|stwórz|skomponuj)\s+(?:me\s+)?(?:(?:an?|some|instrumental|original|new|mi)\s+)*(?:song|music|track|instrumental|muzykę|utwór|piosenkę)\b",text,re.I):
+        return "generate_music",text
+    if (re.match(lead+r"(?:edit|restyle|modify|transform|przerób|edytuj)\s+(?:(?:my|this|that|the|last|previous|generated|to|ten|ostatnie)\s+)*(?:picture|image|photo|zdjęcie|obraz|it)\b",text,re.I)
+            or re.match(lead+r"img2img\b",text,re.I)
+            or attached and (DIRECT_IMAGE.match(text) or re.match(lead+r"(?:edit|restyle|modify|transform|change|replace|remove|add|turn|make|convert|recolor|przerób|zmień|usuń|dodaj|edytuj)\s+",text,re.I))):
+        return "edit_image",text
+
+
 def media_pipe(module,pipe_id,user,metadata=None,request=None):
     if pipe_id=="tasia_economy" and os.getenv("TASIA_PROXY_SERVER"):
         @wraps(module.pipe)
@@ -794,9 +932,10 @@ def media_pipe(module,pipe_id,user,metadata=None,request=None):
             last=(body.get("messages") or [{}])[-1]
             original=(metadata or {}).get("user_message") or last
             text=original.get("content") if isinstance(original,dict) else None
-            if isinstance(text,list) and len(text)==1 and isinstance(text[0],dict) and text[0].get("type")=="text":
-                text=text[0].get("text")
-            if (not any((metadata or {}).get(k) for k in ("task","subagent","internal","automation_id","tool_approval_resume"))
+            if isinstance(text,list):
+                text="\n".join(p["text"] for p in text if isinstance(p,dict) and p.get("type")=="text" and isinstance(p.get("text"),str))
+            if (not any((metadata or {}).get(k) for k in ("task","task_body","subagent","internal","automation_id","tool_approval_resume"))
+                    and isinstance(original,dict) and original.get("role","user")=="user"
                     and last.get("role")=="user" and isinstance(text,str)):
                 kind=tasia_answers.question(text)
                 if kind and original.get("role","user")=="user":
@@ -804,11 +943,11 @@ def media_pipe(module,pipe_id,user,metadata=None,request=None):
                 choice=model_request(text) if len(text)<200 and original.get("role","user")=="user" else None
                 if choice and not (metadata or {}).get("files"):
                     return await proxy_command(module,user,request,metadata,body,"select_image",choice)
-                match=re.fullmatch(r"!(image|song)\s+(.+)",text.strip(),re.DOTALL|re.I)
-                if match:
-                    op="generate_music" if match[1].lower()=="song" else "generate_image"
-                    return await proxy_command(module,user,request,metadata,body,op,match[2].strip())
-                if (not (metadata or {}).get("files") and original.get("role","user")=="user"
+                attached=bool(image_sources(original) or image_sources(last) or image_sources(metadata))
+                intent=media_intent(text.strip(),attached)
+                if intent:
+                    return await proxy_command(module,user,request,metadata,body,*intent)
+                if (not attached and not (metadata or {}).get("files") and original.get("role","user")=="user"
                         and image_candidate(text.strip())):
                     result=await proxy_command(module,user,request,metadata,body,"generate_image",text.strip(),natural=True)
                     if result is not None:

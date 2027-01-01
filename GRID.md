@@ -398,12 +398,22 @@ image-related messages the selected model can classify the current text as
 IMAGE or TEXT; this routing call is operator-funded and does not receive
 chat history. Only an exact positive classification triggers the tool.
 Natural-language generation in live mode also requires interactive approval.
-Attachments and background tasks do not trigger this automatic route.
-Alternatively, start a message with `!image ` and a prompt or `!song ` and
+Background tasks do not trigger this automatic route. With one attached
+picture, `!edit`, `!img2img`, `!image` or a direct edit request uses the
+local edit tool instead of text-to-image. Without an attachment, `!edit`
+and `!img2img` look for the last generated WebUI image in the current branch.
+Only inline image data and the current user's own WebUI files are accepted.
+Edits default to Flux 2 Klein 4B; local Flux 2 or Z-Image can be selected.
+The source is never sent to an external generator or included in approvals.
+
+For new images start a message with `!image ` and a prompt or `!song ` and
 an instrumental description. These explicit commands use WebUI's
 tool access checks and skip the text provider. They do not consume a free
 chat. The commands do not require native WebUI image generation or automatic
-LLM tool selection. Editing remains a tool operation. Calls made directly to
+LLM tool selection. Interactive managed media requests offer original,
+enhanced or cancel before billing. Enhancement previews a local style-specific
+addition; it does not call a text model. The live generation approval shows
+the final prompt. Calls made directly to
 the proxy outside WebUI or through separate MCP connections are not covered;
 restrict those paths before opening paid access.
 
