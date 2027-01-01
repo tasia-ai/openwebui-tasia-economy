@@ -13,6 +13,22 @@ from tasia_economy import Pipe, Policy
 
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    def test_accounting_guard_blocks_new_holds_not_refunds(self):
+        import grid_worker
+        ledger=Mock(config={"require_protected_wallets":True})
+        ready=dict(locked=True,offline=True,reconciled=True,holds=1)
+        with patch.object(grid_worker,"accounting_status") as check:
+            for flag in ("locked","offline","reconciled"):
+                check.return_value={**ready,flag:False}
+                with self.assertRaises(PermissionError):
+                    grid_worker.dispatch(ledger,{"action":"reserve"})
+            ledger.reserve.assert_not_called()
+            grid_worker.dispatch(ledger,dict(action="refund",avatar="resident",request_id="fixture"))
+            ledger.finish.assert_called_once_with("resident","fixture",None)
+            check.return_value=ready
+            grid_worker.dispatch(ledger,{"action":"reserve"})
+            ledger.reserve.assert_called_once()
+
     def test_sse_requires_complete_stream_and_live_usage(self):
         body = 'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n'
         def stream(text):

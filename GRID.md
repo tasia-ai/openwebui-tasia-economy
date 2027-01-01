@@ -163,6 +163,14 @@ POST origin, no embedded token. Changes persist in Function Valves.
    account dedicated to holds and a treasury. Never reuse a resident or banker
    identity. Validate reconciliation and prohibit external escrow withdrawals.
    Set both UUIDs in the grid config and the matching treasury in the panel.
+   For MoneyD with `robust.UserAccounts` and `robust.Presence`, disable
+   interactive login on both dedicated accounts (`UserLevel < 0`) and set
+   `require_protected_wallets: true` in `gateway.json`. A signed `stats`
+   request with `accounting_check: true` must show `locked`, `offline` and
+   `reconciled` true and `holds` zero at initial activation. The worker
+   checks those three flags before new reservations, not before refunds,
+   settlement or recovery. A grid login lock is not a database withdrawal
+   restriction; keep privileged MoneyD and SQL access private.
 3. Secure provider ingress separately. Block direct provider APIs at the network
    boundary, restrict other proxies, tools and user-supplied connections.
    `TASIA_RESIDENT_ROLLOUT=1` changes access for the grid domain and linked

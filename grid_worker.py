@@ -11,13 +11,35 @@ from grid_ledger import Ledger
 from grid_native import Native
 
 
+def accounting_status(ledger):
+    """Read-only readiness checks for dedicated grid wallets, never resident data."""
+    ids=(ledger.config["escrow"],ledger.config["treasury"])
+    with ledger.transaction() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM robust.UserAccounts WHERE PrincipalID IN (%s,%s) AND UserLevel<0",ids)
+        locked=cur.fetchone()["n"]==2
+        cur.execute("SELECT COUNT(*) AS n FROM robust.Presence WHERE UserID IN (%s,%s)",ids)
+        offline=cur.fetchone()["n"]==0
+        cur.execute("""SELECT COUNT(*) AS n, COALESCE(SUM(held),0) AS amount,
+                    (SELECT balance FROM balances WHERE `user`=%s) AS escrow
+                    FROM tasia_holds WHERE state='held'""",(ids[0],))
+        holds=cur.fetchone()
+        ledger.accounts(cur,ids[1],False)
+        return dict(locked=locked,offline=offline,holds=holds["n"],reconciled=holds["escrow"]==holds["amount"])
+
+
 def dispatch(ledger, q):
     action = q["action"]
     if action == "overview":
         return ledger.overview(q["avatar"])
     if action == "stats":
+        if q.get("accounting_check") is True:
+            return accounting_status(ledger)
         return ledger.stats()
     if action == "reserve":
+        if ledger.config.get("require_protected_wallets"):
+            status=accounting_status(ledger)
+            if not all(status[key] for key in ("locked","offline","reconciled")):
+                raise PermissionError("Accounting wallet check failed")
         return ledger.reserve(q)
     if action in ("finish", "refund"):
         tokens = (q["prompt_tokens"], q["completion_tokens"]) if action == "finish" else None
