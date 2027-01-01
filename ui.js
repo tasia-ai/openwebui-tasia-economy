@@ -567,11 +567,12 @@ function showStats() {
     for (const key of ["created", "avatar", "model", "state", "charged", "prompt_tokens", "completion_tokens"])
       tr.insertCell().textContent = tx[key] ?? "—";
   }
-  if (!$("transactions").rows.length) info("No matching transactions");
-  else info($("transactions").rows.length + " transactions");
+  if (!$("transactions").rows.length) info("No matching live transactions");
+  else info($("transactions").rows.length + " live transactions");
 }
 async function stats() {
   const data = await api("stats");
+  showSimulation(data.simulation, true);
   transactions = data.transactions;
   $("summary").replaceChildren();
   function metric(name, value) {

@@ -2,11 +2,13 @@
 !overlay.py
 !tasia_admin.py
 !tasia_guard.py
+!tasia_media.py
 !tasia_economy.py
 !manager.py
 !manager.html
 !ui.css
 !ui.js
+!usage.js
 !grid_client.py
 !grid_ledger.py
 !resident.*

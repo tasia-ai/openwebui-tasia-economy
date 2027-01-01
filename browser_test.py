@@ -41,7 +41,7 @@ def integrated_test(page, base):
         req = route.request
         path = req.url.rsplit("/", 1)[-1]
         if req.method == "GET":
-            assert path in ("", "ui.js", "ui.css")
+            assert path in ("", "ui.js", "ui.css", "usage.js")
             return route.fulfill(path=Path(__file__).with_name(path or "manager.html"))
         assert req.headers["x-manager"] == "same-origin"
         body = req.post_data_json
@@ -53,9 +53,12 @@ def integrated_test(page, base):
             settings.update(body["settings"])
             result = {}
         elif path == "stats":
+            sample = dict(source="provider",currency="I$",calls=1,created=1700000000,avatar="fixture",
+                          model="test-a",prompt_tokens=12,completion_tokens=3,free_tokens=0,micros=2500)
             result = dict(summary={"total_charged": 9}, transactions=[
                 dict(avatar="<b>avatar</b>", model="test-a", state="charged", charged=9,
                      created="2027-01-01", prompt_tokens=200, completion_tokens=100)])
+            result["simulation"] = dict(totals=[sample],recent=[sample])
         elif path == "restore":
             assert body["before"] == catalog["raw"]
             catalog["raw"] = "[]"
@@ -105,6 +108,9 @@ def integrated_test(page, base):
     page.click("[data-panel=activity]")
     page.get_by_text("<b>avatar</b>").wait_for()
     assert page.inner_text("#summary").endswith("9")
+    assert "15 tokens" in page.inner_text("#simulation")
+    assert "Provider reported" in page.inner_text("#simulation tbody")
+    assert "0.002500" in page.inner_text("#simulation tbody")
     page.click("[data-panel=models]")
     page.click("#restore")
     page.click("#save")

@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import httpx
@@ -14,6 +14,8 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from grid_ledger import quote, UNIT
+
+MEDIA_TOKENS = 150_000
 
 
 def directory():
@@ -66,6 +68,69 @@ def preferences(uid, update=None):
             db.execute("INSERT OR REPLACE INTO choices VALUES (?,?,?,?,?)",
                        (uid, *update, int(time.time())))
         return db.execute("SELECT policy,daily,monthly FROM choices WHERE avatar=?", (uid,)).fetchone() or ("",0,0)
+
+
+@contextmanager
+def usage_db():
+    """Local only. No chat text, wallet balances, credentials or provider replies."""
+    with closing(sqlite3.connect(directory() / "simulation.sqlite", timeout=10)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE IF NOT EXISTS simulation (
+            request_id TEXT PRIMARY KEY, created INTEGER NOT NULL, avatar TEXT NOT NULL,
+            model TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('estimated','provider')),
+            prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+            free_tokens INTEGER NOT NULL, micros INTEGER NOT NULL, currency TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS by_resident ON simulation(avatar,created DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS by_time ON simulation(created DESC)")
+        db.execute("""CREATE TABLE IF NOT EXISTS media (
+            event_id TEXT PRIMARY KEY, created INTEGER NOT NULL, avatar TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('image','song')), channel TEXT NOT NULL,
+            equivalents INTEGER NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS media_owner ON media(avatar,created DESC)")
+        db.execute("""CREATE TABLE IF NOT EXISTS pending_song (
+            job_id TEXT PRIMARY KEY, avatar TEXT NOT NULL, submitted INTEGER NOT NULL,
+            checked INTEGER NOT NULL DEFAULT 0)""")
+        yield db
+
+
+def record_usage(rid, uid, model, estimated, prompt, completion, free, micros, currency):
+    with usage_db() as db:
+        db.execute("""INSERT INTO simulation VALUES (?,?,?,?,?,?,?,?,?,?)
+                      ON CONFLICT(request_id) DO NOTHING""",
+                   (rid,int(time.time()),uid,model,"estimated" if estimated else "provider",
+                    prompt,completion,free,micros,currency))
+
+
+def record_media(uid, kind, channel, output_id):
+    if not uid or not output_id:
+        raise ValueError("Missing media attribution")
+    key = hashlib.sha256(f"{channel}:{output_id}".encode()).hexdigest()
+    with usage_db() as db:
+        db.execute("INSERT INTO media VALUES (?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                   (key,int(time.time()),uid,kind,channel,MEDIA_TOKENS))
+
+
+def usage_report(uid=None):
+    """Only the administrator endpoint may request an unscoped report."""
+    scope, args = ("", ()) if uid is None else (" WHERE avatar=?", (uid,))
+    fields = "created,model,source,prompt_tokens,completion_tokens,free_tokens,micros,currency"
+    if uid is None:
+        fields += ",avatar"
+    with usage_db() as db:
+        db.execute("BEGIN")
+        totals = db.execute("""SELECT source,currency,COUNT(*) AS calls,
+            SUM(prompt_tokens) AS prompt_tokens, SUM(completion_tokens) AS completion_tokens,
+            SUM(free_tokens) AS free_tokens, SUM(micros) AS micros FROM simulation""" +
+            scope + " GROUP BY source,currency ORDER BY source,currency", args).fetchall()
+        recent = db.execute("SELECT "+fields+" FROM simulation"+scope+
+                            " ORDER BY created DESC,rowid DESC LIMIT 200",args).fetchall()
+        media = db.execute("SELECT kind, COUNT(*) AS items, SUM(equivalents) AS tokens "
+                           "FROM media"+scope+" GROUP BY kind ORDER BY kind",args).fetchall()
+        columns = "created,kind,channel,equivalents" + (",avatar" if uid is None else "")
+        outputs = db.execute("SELECT "+columns+" FROM media"+scope+
+                             " ORDER BY created DESC,rowid DESC LIMIT 200",args).fetchall()
+    return {"totals":[dict(r) for r in totals],"recent":[dict(r) for r in recent],
+            "media":[dict(r) for r in media],"outputs":[dict(r) for r in outputs]}
 
 
 async def membership(v, user):
@@ -141,7 +206,7 @@ def completion(response, messages, live):
         usage = result.get("usage")
     if not isinstance(answer,str) or not answer.strip():
         raise ValueError("Empty provider response")
-    if usage is None:
+    if usage is None or usage == {}:
         if live:
             raise ValueError("Verified usage required")
         import tiktoken
@@ -207,6 +272,8 @@ async def run_grid(v, uid, tier, benefit, model, data, base, headers, emitter, m
     else:
         fd,fm,micros = quote(p,c,d,m,*rates,discount)
         receipt = {"balance":snapshot["balance"],"micros":micros,"charged":0,"free":fd+fm}
+        if v.mode == "simulate":
+            await asyncio.to_thread(record_usage,rid,uid,model.key,estimated,p,c,fd+fm,micros,v.currency)
     if emitter:
         label = "simulate (estimated tokens and cost)" if estimated else v.mode
         text = (f"{label} · {p} in / {c} out · free {receipt.get('free',0)} · "

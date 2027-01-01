@@ -28,6 +28,28 @@ inject("routers/openai.py", {"generate_chat_completion", "responses", "proxy"})
 inject("routers/ollama.py", {"generate_completion", "generate_chat_completion",
     "generate_openai_completion", "generate_openai_chat_completion",
     "generate_anthropic_messages", "generate_responses"})
+
+
+def replace_once(name, before, after):
+    path = Path("open_webui",name)
+    text = path.read_text()
+    if text.count(before)!=1:
+        raise RuntimeError(f"Check media hook in {name}")
+    text = text.replace(before,after)
+    compile(text,name,"exec")
+    path.write_text(text)
+
+
+for handler in ("image_generations","image_edits"):
+    marker = f"async def {handler}("
+    replace_once("routers/images.py",marker,"from tasia_media import image_outputs\n@image_outputs\n"+marker)
+replace_once("functions.py","    pipe = function_module.pipe\n",
+             "    from tasia_media import media_pipe\n    pipe = media_pipe(function_module, pipe_id, user)\n")
+marker = "                tool_function = getattr(module, function_name)"
+replace_once("utils/tools.py",marker,
+             marker+"\n                if tool_id == 'comfyui_ace_step_music_gen' and function_name == 'generate_song':\n"
+             "                    from tasia_media import song_tool\n"
+             "                    tool_function = song_tool(tool_function, user)")
 main = Path("open_webui/main.py")
 marker = "app.include_router(functions.router,"
 text = main.read_text()
@@ -37,6 +59,6 @@ startup = "    app.state.startup_complete = True"
 shutdown = "    await app_connections.close()"
 if text.count(startup) != 1 or text.count(shutdown) != 1:
     raise RuntimeError("Review startup hooks")
-text = text.replace(startup, "    tasia_job = asyncio.create_task(tasia_admin.maintenance())\n"+startup)
+text = text.replace(startup, "    tasia_job = asyncio.create_task(tasia_admin.maintenance(request))\n"+startup)
 text = text.replace(shutdown, "    tasia_job.cancel()\n    await asyncio.gather(tasia_job,return_exceptions=True)\n"+shutdown)
 main.write_text(text.replace(marker, "import tasia_admin\napp.include_router(tasia_admin.router)\napp.include_router(tasia_admin.resident)\n" + marker))

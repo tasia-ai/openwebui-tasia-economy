@@ -26,6 +26,8 @@ FILES = {"": ("manager.html", "text/html"), "ui.css": ("ui.css", "text/css"),
 
 
 def serve(files, asset):
+    if asset == "usage.js":
+        files = {asset:("usage.js","text/javascript")}
     if asset not in files:
         raise HTTPException(404)
     name, mime = files[asset]
@@ -113,6 +115,7 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
                 unlimited=benefit.unlimited,discount=benefit.discount,member=tier,
                 models=[m.model_dump(mode="json",include={"provider","id","input","output"})
                         for m in catalog(v.models_json).values() if grid.allowed(m,benefit,groups)],
+                simulation=await asyncio.to_thread(grid.usage_report,uid),
                 transactions=snapshot["transactions"],consent=policy==revision,
                 daily_limit=daily,monthly_limit=monthly,revision=revision)
 
@@ -135,7 +138,8 @@ async def edit(action: str, request: Request, response: Response):
             return dict(settings=settings(v),providers=list(aliases),previous=bool(v.previous_json),
                         groups=[dict(id=g.id,name=g.name) for g in await Groups.get_groups({})])
         if action == "stats":
-            return await grid.gateway(await current(),"stats")
+            financial = await grid.gateway(await current(),"stats")
+            return {**financial,"simulation":await asyncio.to_thread(grid.usage_report)}
         if action not in ("load", "save", "configure", "restore"):
             raise HTTPException(404)
         async with get_async_db_context() as db:
@@ -199,7 +203,7 @@ async def refresh(v):
             await persist(db,latest)
 
 
-async def maintenance():
+async def maintenance(request):
     next_scan = 0
     while True:
         try:
@@ -209,6 +213,9 @@ async def maintenance():
                     await grid.gateway(v,"recover")
                 elif not os.getenv("TASIA_CONNECTIONS"):
                     await asyncio.to_thread(Wallet(v).recover_abandoned)
+            elif v.mode == "simulate":
+                from tasia_media import reconcile
+                await reconcile(request)
             if v.discovery_minutes and time.monotonic() >= next_scan:
                 await refresh(v)
                 next_scan = time.monotonic()+60*v.discovery_minutes

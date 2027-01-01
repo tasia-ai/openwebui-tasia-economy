@@ -49,6 +49,45 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.v.currency = "other"
         self.assertNotEqual(rev,grid.revision(self.v,"regular"))
 
+    async def test_simulation_report_scope_totals_and_duplicates(self):
+        other = str(uuid.uuid4())
+        def save(i):
+            grid.record_usage(str(i), self.uid if i%2 else other, "MAIN.test",
+                              bool(i%2), 8, 2, 1, 1500, "I$")
+        await asyncio.gather(*(asyncio.to_thread(save,i%10) for i in range(20)))
+        report = grid.usage_report()
+        self.assertEqual(len(report["recent"]),10)
+        self.assertEqual(len(report["totals"]),2)
+        self.assertEqual({row["avatar"] for row in report["recent"]},{self.uid,other})
+        personal = grid.usage_report(self.uid)
+        self.assertEqual(personal["totals"],[dict(source="estimated",currency="I$",calls=5,
+            prompt_tokens=40,completion_tokens=10,free_tokens=5,micros=7500)])
+        self.assertTrue(all("avatar" not in row for row in personal["recent"]))
+        self.assertEqual(grid.usage_report(str(uuid.uuid4()))["recent"],[])
+
+    async def test_completed_simulations_only(self):
+        self.v.mode="simulate"
+        def reply(data):
+            return httpx.Response(200,request=httpx.Request("POST","https://fixture.invalid"),json=data)
+        result={"choices":[{"message":{"content":"private answer"}}]}
+        responses=[reply(result|{"usage":{"prompt_tokens":4,"completion_tokens":2}}),
+                   reply(result),reply({"error":"broken"})]
+        tokenizer=Mock()
+        tokenizer.get_encoding.return_value.encode_ordinary.return_value=[42]
+        with patch.dict("sys.modules",{"tiktoken":tokenizer}), \
+             patch.object(grid,"gateway",return_value=dict(balance=10,d=0,m=0)) as wallet, \
+             patch.object(httpx.AsyncClient,"post",side_effect=responses):
+            await grid.run_grid(*self.args)
+            await grid.run_grid(*self.args)
+            with self.assertRaises(ValueError):
+                await grid.run_grid(*self.args)
+            self.assertTrue(all(call.args[1]=="overview" for call in wallet.await_args_list))
+        report=grid.usage_report(self.uid)
+        self.assertEqual(len(report["recent"]),2)
+        self.assertEqual({r["source"]:r["micros"] for r in report["totals"]},
+                         {"provider":8000,"estimated":5000})
+        self.assertNotIn("private answer",json.dumps(report))
+
     def test_membership_filters(self):
         b = self.v.benefits["regular"]
         b.models = ["MAIN.te*"]

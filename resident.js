@@ -65,6 +65,7 @@ function render(data) {
   const [mode, description] = modes.get(data.mode);
   write("mode", mode);
   write("billing", description);
+  showSimulation(data.simulation);
   document.querySelectorAll(".currency").forEach((el) => {
     el.textContent = data.currency;
   });

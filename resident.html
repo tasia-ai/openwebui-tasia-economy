@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>My wallet · Tasia</title>
   <link rel="stylesheet" href="./resident.css">
+  <script defer src="./usage.js"></script>
   <script defer src="./resident.js"></script>
 </head>
 <body>
@@ -46,8 +47,9 @@
           </div>
         </form>
       </section>
+      <section id="simulation"></section>
       <section>
-        <h2 id="activity">Recent transactions</h2>
+        <h2 id="activity">Recent live transactions</h2>
         <p>In live billing, a hold temporarily reserves the maximum cost. After settlement, unused funds are refunded. Usage cost equals micros divided by 1,000,000. Fractions carry forward, so the whole amount charged can differ from the cost of a single reply.</p>
         <div class="scroll" role="region" aria-labelledby="activity" tabindex="0">
           <table aria-labelledby="activity">

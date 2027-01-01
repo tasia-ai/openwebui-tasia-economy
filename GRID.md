@@ -234,3 +234,25 @@ docker run --rm --network none -e TASIA_DISPOSABLE=yes -e TASIA_ALLOW_LIVE=NO \
   -v "$PWD/smoke_webui.py:/app/backend/smoke_webui.py:ro" \
   tasia-webui:economy-v2 python -u smoke_webui.py
 ```
+## Simulation usage reporting
+
+The admin Usage panel and resident wallet show separate simulated and live
+histories. Text totals split provider counts from local estimates. Costs are
+per-call quotes against the current wallet snapshot, not debits or a running
+allowance. Each completed image (including edits) or song adds **150,000
+token-equivalents**, not text tokens or currency. No historical backfill.
+
+The WebUI overlay observes native image results by file ID, GPT Image pipe
+outputs, ACE Step song tool results and Tasia Music jobs submitted through
+the instrumented pipe. It neither enables disabled providers nor changes
+access grants. Direct provider requests outside these hooks are not counted.
+Tasia Music requires a completed job and audio URL; polls are deduplicated
+by job ID. Maintenance retries pending jobs for up to seven days. The ACE
+and GPT wrappers count each successful emission, not subsequent downloads.
+
+Protect and back up `simulation.sqlite` under `TASIA_PRIVATE_DIR` as private
+account data. It stores account IDs, model/source, counts, quotes, times,
+event IDs and pending job IDs, not prompts, generated content or audio URLs.
+Totals cover retained records; each recent table shows up to 200 rows.
+Retain only according to local policy. Use SQLite online backup or stop
+WebUI before copying. Reverting the image leaves this independent file intact.

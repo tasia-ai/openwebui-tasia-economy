@@ -18,12 +18,17 @@ def main():
         transactions=[dict(model=hostile, created=1700000000, state="settled",
                            charged=1, micros=500001, prompt_tokens=21, completion_tokens=42)],
     )
+    sample = dict(source="estimated", currency="L$", calls=1, created=1700000000,
+                  model="MAIN.example", prompt_tokens=13, completion_tokens=7, free_tokens=0, micros=1500)
+    image = dict(kind="image",channel="WebUI images",created=1700000000,equivalents=150000)
+    data["simulation"] = dict(totals=[sample], recent=[sample],outputs=[image],
+                              media=[dict(kind="image",items=1,tokens=150000)])
     saves = []
 
     def respond(route):
         req = route.request
         path = req.url.removeprefix(origin)
-        if path in ("resident.html", "resident.css", "resident.js"):
+        if path in ("resident.html", "resident.css", "resident.js", "usage.js"):
             return route.fulfill(path=root / path)
         if path not in ("preferences", "overview"):
             return route.abort()
@@ -52,6 +57,10 @@ def main():
         loc = page.locator
         expect(loc("#notice")).to_contain_text("Low balance")
         expect(loc("#history")).to_contain_text("0.500001")
+        expect(loc("#simulation")).to_contain_text("20 tokens")
+        expect(loc("#simulation")).to_contain_text("Images · 1 completed")
+        expect(loc("#simulation tbody").last).to_contain_text("Estimated locally")
+        expect(loc("#simulation tbody").last).to_contain_text("0.001500")
         expect(loc("#models")).to_contain_text(hostile)
         expect(loc("img")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
