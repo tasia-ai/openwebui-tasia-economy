@@ -11,6 +11,40 @@ MEDIA = re.compile(r"\b(?:images?|pictures?|photos?|drawings?|edits?|songs?|musi
 TEXT = re.compile(r"\b(?:model\w*|chats?|messages?|tokens?|text|replies|reply|czat\w*|wiadomoś\w*|token\w*)\b")
 
 
+def incoming(body):
+    """Browser turns may send only user_message and no history in messages."""
+    if not isinstance(body,dict) or body.get("automation_id") or body.get("assistant_message_id"):
+        return None
+    msg=body.get("user_message") or body.get("parent_message")
+    if not msg:
+        messages=body.get("messages")
+        if not isinstance(messages,list) or not messages:
+            return None
+        msg=messages[-1]
+    if not isinstance(msg,dict) or msg.get("role")!="user":
+        return None
+    text=msg.get("content")
+    if isinstance(text,list):
+        if not all(isinstance(part,dict) and part.get("type") in ("text","input_text")
+                   and isinstance(part.get("text"),str) for part in text):
+            return None
+        text=" ".join(part["text"] for part in text)
+    return question(text)
+
+
+async def local_response(kind,request,body,user,metadata,model):
+    """Terminal response: never enter provider, router, tool, or model task execution."""
+    from tasia_admin import current
+    from open_webui.functions import chat_completion_message_template
+    from open_webui.utils.middleware import build_chat_response_context,process_chat_response
+    reply=await answer(kind,await current(),user,body["model"],metadata)
+    response=chat_completion_message_template(body["model"],reply)
+    if not metadata.get("chat_id") or not metadata.get("message_id"):
+        return response
+    ctx=await build_chat_response_context(request,body,user,model,metadata,None,[])
+    return await process_chat_response(response,ctx)
+
+
 def question(text):
     if not isinstance(text,str) or len(text)>200:
         return None

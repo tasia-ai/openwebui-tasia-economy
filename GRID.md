@@ -173,10 +173,15 @@ POST origin, no embedded token. Changes persist in Function Valves.
    restriction; keep privileged MoneyD and SQL access private.
 3. Secure provider ingress separately. Block direct provider APIs at the network
    boundary, restrict other proxies, tools and user-supplied connections.
-   `TASIA_RESIDENT_ROLLOUT=1` changes access for the grid domain and linked
-   provider accounts. It enforces WebUI generation guards, not unrelated
+   `TASIA_RESIDENT_ROLLOUT=1` limits **every non-admin** to enabled managed
+   chat models, including non-grid accounts. The picker intersects the
+   catalog with membership and WebUI read grants. Native provider listings
+   and unmanaged workspace records are hidden. Existing chats, model records
+   and grants are not deleted. Live generation requires linked grid SSO.
+   Admins retain native access; managed billing still uses `admin_exempt`.
+   This enforces WebUI generation guards, not unrelated
    network services. Test live SSO, WebUI API keys, native endpoints, exempt
-   admins, background jobs and unaffected non-grid accounts before charge approval.
+   admins, background jobs and non-grid access restrictions before charge approval.
 4. **Only after approval**, generate a separate signing key. Add its private
    seed to `grid.json` as `live_key`, public hex as `live_public` to
    `gateway.json`. Set grid `live=true`, `simulation_only=false`. In WebUI set
@@ -280,8 +285,13 @@ do not use the 20 free chats and require the separate media policy below.
 
 ## Free billing questions
 
-Managed chats and regular admin chats handle direct billing questions
-before text or image generation. “How much does an image cost?” and
+The WebUI chat endpoint recognizes direct billing questions from the current
+`user_message` (including turns with empty `messages`), or the last API
+user message. This read-only path returns a local answer after access
+checks, before provider dispatch, tool processing and background generation.
+It does not grant residents native model generation access. WebUI sessions
+receive chat completion events; disconnected browser requests receive JSON
+rather than a raw SSE response. “How much does an image cost?” and
 “How much does a song cost?” use the configured live media rate.
 “How much does this model cost?” shows base input/output rates for an
 authorized managed model, not an estimate for a native model.

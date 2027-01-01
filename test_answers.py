@@ -72,3 +72,15 @@ class Answers(unittest.IsolatedAsyncioTestCase):
         for s in ("How much does a car cost?", "What is balance in art?", "What is Alice's balance?",
                   "How much does a picture frame cost?", "Draw a song cover", "Write a song about prices"):
             self.assertIsNone(answers.question(s))
+
+    def test_browser_envelopes(self):
+        question={"role":"user","content":"How much does an image cost?"}
+        ordinary={"role":"user","content":"Tell me a story."}
+        for key in ("user_message","parent_message"):
+            self.assertEqual(answers.incoming({key:question,"messages":[],"stream":True}),"media")
+            self.assertIsNone(answers.incoming({key:ordinary,"messages":[question]}))
+        parts=[{"type":"text","text":"How much does"},{"type":"input_text","text":"an image cost?"}]
+        self.assertEqual(answers.incoming({"messages":[dict(question,content=parts)]}),"media")
+        for data in ({},{"messages":[question,ordinary]},{"user_message":dict(question,role="assistant")},
+                     {"messages":[question],"automation_id":"fixture"},{"messages":[question],"assistant_message_id":"fixture"}):
+            self.assertIsNone(answers.incoming(data))

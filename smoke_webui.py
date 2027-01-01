@@ -43,7 +43,7 @@ with TestClient(app,base_url=origin,headers=headers) as client:
     assert post("save",before="[]",rows=[]).status_code==409
     assert ok(post("restore",before=raw))["raw"]=="[]"
     print("OK Function install, activation, saved prices, stale edit, restore, live lock")
-    identity.update(email="resident@example.com",role="user")
+    identity.update(email="resident@example.test",role="user")
     ok(client.post("/api/v1/auths/add",json=identity))
     client.cookies.clear()
     ok(client.post("/api/v1/auths/signin",json=identity))
@@ -52,3 +52,50 @@ with TestClient(app,base_url=origin,headers=headers) as client:
     assert client.get(PORTAL).status_code==200
     assert client.post(PORTAL+"overview",json={}).status_code==403
     print("OK non-admin denied, wallet inaccessible without linked UUID")
+
+    import uuid,threading
+    from unittest.mock import patch
+    import open_webui.main as main
+    from open_webui.socket import main as socket
+    from tasia_economy import Pipe
+    import tasia_admin
+    who=ok(client.get("/api/v1/auths/"))
+    live=Pipe.Valves(mode="live",engine="grid",domain="example.test")
+    seen=threading.Event()
+    async def emit(event,data,*args,**kwargs):
+        payload=data.get("data",{}) if isinstance(data,dict) else {}
+        if payload.get("type")=="chat:completion" and "112.50" in str(payload):
+            seen.set()
+    with patch.dict(os.environ,TASIA_RESIDENT_ROLLOUT="1",TASIA_MEDIA_RATE="750",TASIA_CHAT_PLAN="text20-cl100k-v1"), \
+         patch.object(tasia_admin,"current",return_value=live), patch.object(socket.sio,"emit",side_effect=emit), \
+         patch.object(main,"chat_completion_handler",side_effect=AssertionError("provider called")) as provider:
+        for model in ("tasia","tasia_economy.MAIN.qwen3-7-plus","tasia_economy.SECONDARY.gemma"):
+            app.state.MODELS={model:dict(id=model,name=model,owned_by="openai",owner_id=who["id"])}
+            def payload():
+                return {"model":model,"stream":True,"messages":[],"parent_id":None,
+                        "id":str(uuid.uuid4()),"user_message":{"role":"user","id":str(uuid.uuid4()),
+                        "content":"How much does an image cost?","parentId":None,"childrenIds":[]},
+                        "background_tasks":{"title_generation":True,"follow_up_generation":True}}
+            seen.clear()
+            result=ok(client.post("/api/chat/completions",json={**payload(),"session_id":"fixture"}))
+            assert result.get("status") and seen.wait(8),model
+            result=ok(client.post("/api/chat/completions",json=payload()))
+            assert "112.50" in result["choices"][0]["message"]["content"]
+            provider.assert_not_called()
+        assert client.post("/api/chat/completions",json={"model":"tasia","messages":[
+            {"role":"user","content":"Write a poem"}]}).status_code==403
+        managed="tasia_economy.MAIN.qwen3-7-plus"
+        def entry(key):
+            return dict(id=key,name=key,owned_by="openai",info={"id":key,"user_id":who["id"]},
+                        **({"pipe":{"type":"pipe"}} if key==managed else {}))
+        with patch.object(main,"get_all_models",return_value=[entry("native"),entry(managed)]), \
+             patch("tasia_guard.managed_ids",return_value={managed}):
+            for path in ("/api/models","/api/v1/models"):
+                assert [m["id"] for m in ok(client.get(path))["data"]]==[managed]
+            assert ok(client.get("/api/v1/models/list"))["total"]==0
+            assert client.get("/api/v1/models/model?id=native").status_code==404
+            assert ok(client.get("/openai/models"))["data"]==[]
+            assert ok(client.get("/ollama/api/tags"))["models"]==[]
+            assert client.get("/api/config").status_code==200
+            print("OK managed-only picker, workspace search, native catalogs and metadata")
+    print("OK regular and managed browser turns with and without a session; native generation still blocked")

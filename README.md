@@ -81,8 +81,9 @@ saves with a PostgreSQL row lock. Do not edit Valves concurrently in another UI.
 
 In this staging configuration the Pipe rejects non-admin requests and existing
 native access remains unchanged. **This is not a billing perimeter.** The
-optional `TASIA_RESIDENT_ROLLOUT=1` guard covers grid-domain and linked SSO
-accounts. Other identities retain native access. It restricts WebUI chat dispatch and native OpenAI/Ollama generation
+optional `TASIA_RESIDENT_ROLLOUT=1` guard covers all non-admin accounts.
+Only managed chat models are listed for them. Live managed generation requires
+linked grid SSO. Admins retain native access. The guard restricts WebUI chat dispatch and native OpenAI/Ollama generation
 handlers. Before any rollout, separately secure provider ingress, test every
 enabled integration with a resident account, restrict other proxies and tools,
 and verify background tasks. Keep live settlement off for money services that
