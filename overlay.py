@@ -40,6 +40,12 @@ def replace_once(name, before, after):
     path.write_text(text)
 
 
+marker = "    if model.get('pipe'):\n"
+replace_once("utils/chat.py",marker,
+             "    from tasia_media import native_admin_image\n"
+             "    image_reply = await native_admin_image(request, user, form_data, metadata)\n"
+             "    if image_reply is not None:\n"
+             "        return image_reply\n"+marker)
 for handler in ("image_generations","image_edits"):
     marker = f"async def {handler}("
     replace_once("routers/images.py",marker,"from tasia_media import image_outputs\n@image_outputs\n"+marker)

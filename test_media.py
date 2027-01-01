@@ -30,7 +30,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                 media.image_params(*args)
 
     async def test_chat_selection(self):
-        for text in ("give me list of models","Give me a list of models.","List image models","Show me available models"):
+        for text in ("give me list of models","Give me a list of models.","List image models","Show me available models",
+                     "I want a full list of models of generating image","What image models do you have?"):
             self.assertEqual(media.model_request(text),"list")
         self.assertIsNone(media.model_request("Explain how to switch model to Qwen"))
         with patch.object(media,"external_catalog",return_value=("base",{},{"nano-banana-pro"})):
@@ -44,6 +45,17 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(media.renderer("u","chat"),key)
                 self.assertIsNone(media.renderer("u","other"))
                 self.assertIsNone(media.renderer("other","chat"))
+
+    async def test_native_scope(self):
+        body={"model":"native","messages":[{"role":"user","content":"give me list of models"}]}
+        meta={"user_id":"fixture","chat_id":"fixture"}
+        admin=SimpleNamespace(id="fixture",role="admin")
+        with patch.dict(os.environ,TASIA_PROXY_SERVER="fixture"),patch.object(media,"resolve_proxy") as resolve:
+            for user,metadata in [(SimpleNamespace(id="fixture",role="user"),meta),(admin,dict(meta,task="title")),
+                                  (admin,dict(meta,user_id="other")),(admin,dict(meta,internal=True))]:
+                self.assertIsNone(await media.native_admin_image(None,user,body,metadata))
+            self.assertIsNone(await media.native_admin_image(None,admin,dict(body,model="tasia_economy.MAIN.test"),meta))
+            resolve.assert_not_called()
 
     async def test_external_access(self):
         import httpx

@@ -299,6 +299,13 @@ persists the choice by verified avatar and chat ID in `image_choice` in
 the private SQLite database. “Switch back to local” removes it. No prompts
 are stored there. Listing and switching do not generate media or spend a chat.
 
+Regular WebUI administrator chats also support listing and switching at
+chat dispatch, after the resident guard and model access checks. These
+preferences are keyed by WebUI account and chat, separate from managed
+avatar preferences. Direct image requests with a selection require approval.
+Without a selection, regular chats retain their original generation behavior.
+Other native users, background tasks and tool follow-ups are not intercepted.
+
 External generation requires interactive confirmation on every request.
 MAIN must map to `http://host.docker.internal:8088/v1`. The supported
 external IDs are intersected with `/images/models` before dispatch.

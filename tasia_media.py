@@ -101,8 +101,13 @@ async def external_catalog():
 def model_request(text):
     text=" ".join(text.lower().strip(" \n\t.!?").split())
     text=re.sub(r"^(?:(?:please|can you|could you|proszę|prosze) )+","",text)
+    if (re.search(r"\b(?:list|show|give|which|what)\b",text) and re.search(r"\bmodels?\b",text)
+            and re.search(r"\b(?:images?|pictures?|renderers?)\b",text)
+            and not re.search(r"\b(?:draw|paint|translate|explain|write|code|compare|why)\b",text)):
+        return "list"
     if re.fullmatch(r"(?:(?:give|show|tell) me |show |list |what are |which )?(?:(?:a |the )?list of )?"
-                    r"(?:(?:the|all|available|supported|image|generation|drawing|art) )*models(?: are available| can i use)?"
+                    r"(?:(?:the|all|available|supported|image|generation|drawing|art) )*models"
+                    r"(?: are available| can i use| (?:of|for) (?:generating )?images?(?: generation)?)?"
                     r"|(?:pokaż|pokaz|podaj|daj)(?: mi)? (?:listę |liste )?model(?:i|e)(?: obrazów| do obrazów)?",text):
         return "list"
     match=re.fullmatch(r"(?:(?:switch|change|set)(?: back)?(?: (?:the |my )?(?:image )?model)? to|"
@@ -356,7 +361,6 @@ async def wants_image(model,text):
 
 async def proxy_command(module,user,request,metadata,body,operation,prompt,natural=False):
     """Resolve the actual OpenAPI tool through WebUI ACLs."""
-    from open_webui.utils.tool_permissions import requires_tool_approval
     from tasia_economy import catalog
     v=module.valves
     identity=user.model_dump()
@@ -375,6 +379,12 @@ async def proxy_command(module,user,request,metadata,body,operation,prompt,natur
     params={"description":prompt,"instrumental":True} if operation=="generate_music" else image_params(prompt)
     if natural and not await wants_image(model,params["prompt"]):
         return None
+    return await run_media(user,request,metadata,body,operation,params,uid,natural and v.mode=="live")
+
+
+async def run_media(user,request,metadata,body,operation,params,uid,confirm_required):
+    from open_webui.utils.tool_permissions import requires_tool_approval
+    chat=(metadata or {}).get("chat_id")
     tool=await resolve_proxy(user,request,metadata,operation)
     if operation=="generate_image" and "model" not in params and chat:
         selected=await asyncio.to_thread(renderer,uid,chat)
@@ -384,7 +394,7 @@ async def proxy_command(module,user,request,metadata,body,operation,prompt,natur
         return await external_image(user,request,metadata,params)
     fn=tool["callable"]
     call={"name":operation,"call_id":str(uuid.uuid4())}
-    if (natural and v.mode=="live") or await requires_tool_approval(body,metadata or {},call,tool,params):
+    if confirm_required or await requires_tool_approval(body,metadata or {},call,tool,params):
         if not await confirm_image(metadata,operation,params,call["call_id"]):
             return "Generation cancelled. No charge."
     if operation=="generate_image":
@@ -687,6 +697,51 @@ async def reconcile(request,v=None):
             logging.warning("Music reporting retry pending (%s)",type(exc).__name__)
     for offset in range(0,len(jobs),4):
         await asyncio.gather(*(check(r) for r in jobs[offset:offset+4]))
+
+
+async def native_admin_image(request,user,body,metadata):
+    """Regular admin chats reach this after the resident guard and model ACL."""
+    if (not os.getenv("TASIA_PROXY_SERVER") or getattr(user,"role",None)!="admin"
+            or body["model"].startswith("tasia_economy.") or not metadata
+            or metadata.get("user_id")!=user.id or not metadata.get("chat_id")
+            or any(metadata.get(k) for k in ("task","task_body","subagent","internal","automation_id","tool_approval_resume"))):
+        return None
+    last=(body.get("messages") or [{}])[-1]
+    original=metadata.get("user_message") or last
+    if last.get("role")!="user" or not isinstance(original,dict) or original.get("role","user")!="user":
+        return None
+    text=original.get("content") or last.get("content")
+    if isinstance(text,list) and len(text)==1 and isinstance(text[0],dict) and text[0].get("type")=="text":
+        text=text[0].get("text")
+    if not isinstance(text,str) or not 1<=len(text)<=2000:
+        return None
+    text=text.strip()
+    choice=model_request(text) if len(text)<200 else None
+    uid="webui:"+user.id
+    if choice:
+        await resolve_proxy(user,request,metadata,"generate_image")
+        reply=await select_image(uid,metadata["chat_id"],choice)
+    elif not metadata.get("files") and image_candidate(text):
+        params=image_params(text)
+        if not DIRECT_IMAGE.match(params["prompt"]):
+            return None
+        # Native chats keep their existing generator until a renderer is requested.
+        if "model" not in params and not await asyncio.to_thread(renderer,uid,metadata["chat_id"]):
+            return None
+        reply=await run_media(user,request,metadata,body,"generate_image",params,uid,True)
+    else:
+        return None
+    from open_webui.functions import chat_completion_chunk_template,chat_completion_message_template,JSONCodec
+    from starlette.responses import StreamingResponse
+    if not body.get("stream"):
+        return chat_completion_message_template(body["model"],reply)
+    async def stream():
+        chunk=chat_completion_chunk_template(body["model"],reply)
+        yield f"data: {JSONCodec.dumps(chunk)}\n\n"
+        end=chat_completion_chunk_template(body["model"],"")
+        end["choices"][0]["finish_reason"]="stop"
+        yield f"data: {JSONCodec.dumps(end)}\n\ndata: [DONE]\n\n"
+    return StreamingResponse(stream(),media_type="text/event-stream")
 
 
 def media_pipe(module,pipe_id,user,metadata=None,request=None):
