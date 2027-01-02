@@ -13,6 +13,14 @@ import tasia_media as media
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_renderer_error_is_private_and_not_a_format_error(self):
+        raw={"isError":True,"content":[{"type":"text","text":"private prompt"}]}
+        with self.assertRaisesRegex(ValueError,"local renderer failed") as err:
+            await media.save_mcp_image(raw,None,{},None)
+        self.assertNotIn("private",str(err.exception))
+        with self.assertRaisesRegex(ValueError,"format or count"):
+            await media.save_mcp_image({"content":[]},None,{},None)
+
     async def test_interactive_prompt_choice(self):
         ask=AsyncMock()
         meta=dict(user_id="u",chat_id="c",session_id="s",message_id="m")

@@ -214,9 +214,12 @@ async def metered_image(who,metadata,request,render,channel):
 
 
 async def save_mcp_image(raw,request,metadata,user):
+    if raw.get("isError"):
+        # Tool diagnostics can include private prompts, paths or source data.
+        raise ValueError("The local renderer failed. No image was delivered or charged.")
     images=[item for item in raw.get("content",[]) if item.get("type")=="image"]
-    if raw.get("isError") or len(images)!=1 or images[0].get("mimeType")!="image/png":
-        raise ValueError("MCP did not return one PNG image.")
+    if len(images)!=1 or images[0].get("mimeType")!="image/png":
+        raise ValueError("Unexpected image format or count from the local renderer. No charge.")
     return await save_image(images[0].get("data"),request,metadata,user)
 
 
