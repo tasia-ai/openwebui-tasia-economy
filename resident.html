@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>My wallet · Tasia</title>
   <link rel="stylesheet" href="./resident.css">
+  <script defer src="./usage.js"></script>
   <script defer src="./resident.js"></script>
 </head>
 <body>
@@ -20,10 +21,15 @@
         <section class="balance">
           <div class="row"><h2>Wallet balance</h2><strong id="mode"></strong></div>
           <strong id="amount"></strong>
+          <div id="equivalent"></div>
+          <details id="unitGuide" hidden>
+            <summary>Currency denominations</summary>
+            <div id="unitList"></div>
+          </details>
           <p id="notice"></p>
           <p id="billing"></p>
         </section>
-        <section>
+        <section id="allowances">
           <h2>Free tokens remaining</h2>
           <dl>
             <div><dt>Daily</dt><dd id="day"></dd></div>
@@ -37,7 +43,11 @@
       <section>
         <h2>Spending controls</h2>
         <form id="preferences" autocomplete="off">
-          <label class="check"><input type="checkbox" id="consent" aria-describedby="rules"> I agree to wallet charges for paid model usage.</label>
+          <label class="check"><input type="checkbox" id="consent" aria-describedby="rules"> I agree to wallet charges for paid text chats.</label>
+          <label class="check" id="longControls" hidden><input type="checkbox" id="longContext"><span id="longTerms"></span></label>
+          <div id="mediaControls" hidden>
+            <label class="check"><input type="checkbox" id="mediaConsent"><span id="mediaTerms"></span></label>
+          </div>
           <p id="rules">Clear this box and save to withdraw consent for future paid usage. Enter whole <span class="currency"></span> amounts. Zero means no personal cap. Account limits still apply.</p>
           <div class="fields">
             <label>Daily limit<input id="daily" inputmode="numeric" pattern="[0-9]+" required aria-describedby="rules"></label>
@@ -46,8 +56,9 @@
           </div>
         </form>
       </section>
+      <section id="simulation"></section>
       <section>
-        <h2 id="activity">Recent transactions</h2>
+        <h2 id="activity">Recent live transactions</h2>
         <p>In live billing, a hold temporarily reserves the maximum cost. After settlement, unused funds are refunded. Usage cost equals micros divided by 1,000,000. Fractions carry forward, so the whole amount charged can differ from the cost of a single reply.</p>
         <div class="scroll" role="region" aria-labelledby="activity" tabindex="0">
           <table aria-labelledby="activity">

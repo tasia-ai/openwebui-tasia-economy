@@ -44,7 +44,7 @@
       <div class="line">
         <input
           id="query"
-          placeholder="Filter by provider or model"
+          placeholder="Filter by ID, name or provider"
           aria-label="Filter"
         />
         <select id="state" aria-label="Status">
@@ -57,6 +57,7 @@
           <button id="providerOff" disabled>Disable provider</button>
           <select id="sort" aria-label="Sort models">
             <option value="">Catalog order</option><option value="id">Model</option>
+            <option value="display_name" hidden>Display name</option>
             <option value="provider">Provider</option><option value="enabled">Enabled</option>
             <option value="input">Input price</option><option value="output">Output price</option>
             <option value="group">Access group</option>
@@ -97,7 +98,8 @@
           <thead>
             <tr>
               <th><input type="checkbox" id="toggleFiltered" aria-label="Toggle all filtered models"></th>
-              <th>Model</th>
+              <th>Model ID</th>
+              <th id="displayHeading" hidden>Display name</th>
               <th>Provider</th>
               <th>Enabled</th>
               <th>Input</th>
@@ -131,6 +133,12 @@
     <div id="billing" class="panel" hidden>
       <p>Live mode can debit real wallets. Manage credentials on the server, not here.</p>
       <div id="billingFields"></div>
+      <section id="unitEditor" hidden>
+        <h2>Currency denominations</h2>
+        <p>Display only. Charges and limits stay in Doritos. Enter increasing powers of ten up to 1,000,000,000. Save separately from billing settings.</p>
+        <div id="unitFields"></div>
+        <button id="saveUnits">Save denominations</button>
+      </section>
     </div>
     <div id="benefits" class="panel" hidden>
       <p>Choose Open WebUI groups and set each tier’s allowances. Separate model patterns with commas.</p>
@@ -143,6 +151,8 @@
     <div id="activity" class="panel" hidden>
       <section>
         <h2>Usage</h2><button id="refreshStats">Refresh</button>
+        <div id="simulation"></div>
+        <h2>Live transactions</h2>
         <div class="grid" id="summary"></div>
         <input id="txFilter" placeholder="Avatar, model or state" aria-label="Filter transactions">
         <div class="scroll"><table>
@@ -158,5 +168,6 @@
       <button id="save">Save to Open WebUI</button>
     </dialog>
   </main>
+  <script src="./usage.js"></script>
   <script src="./ui.js"></script>
 </html>

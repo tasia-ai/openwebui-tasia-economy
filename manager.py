@@ -88,6 +88,7 @@ class Admin(BaseHTTPRequestHandler):
         files = {
             "/": ("manager.html", "text/html"),
             "/ui.js": ("ui.js", "text/javascript"),
+            "/usage.js": ("usage.js", "text/javascript"),
             "/ui.css": ("ui.css", "text/css"),
         }
         if self.path not in files or self.headers.get("Host") != self.server.host:

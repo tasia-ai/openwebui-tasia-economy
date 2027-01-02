@@ -12,9 +12,12 @@ from sqlalchemy import select
 
 from open_webui.internal.db import get_async_db_context
 from open_webui.models.functions import Function, Functions
+from open_webui.models.models import Model
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.models.groups import Groups
 import grid_client as grid
+import tasia_units as units
+import tasia_context as context
 from manager import discover
 from tasia_economy import catalog, connection, Pipe, Policy, Wallet, avatar
 
@@ -26,6 +29,8 @@ FILES = {"": ("manager.html", "text/html"), "ui.css": ("ui.css", "text/css"),
 
 
 def serve(files, asset):
+    if asset == "usage.js":
+        files = {asset:("usage.js","text/javascript")}
     if asset not in files:
         raise HTTPException(404)
     name, mime = files[asset]
@@ -73,6 +78,55 @@ def validated(raw, aliases):
     return json.dumps([m.model_dump(mode="json") for m in rows.values()])
 
 
+def named_catalog(raw, names):
+    if not names:
+        return raw
+    rows=json.loads(raw)
+    for row in rows:
+        key=Policy(**row).key
+        if key in names:
+            row["display_name"]=names[key]
+    return json.dumps(rows)
+
+
+async def display_names():
+    async with get_async_db_context() as db:
+        meta=await db.scalar(select(Function.meta).where(Function.id==FID))
+        return (meta or {}).get("display_names",{})
+
+
+async def named_models(models):
+    names=await display_names()
+    if not names:
+        return models
+    overrides={FID+"."+key:name for key,name in names.items()}
+    result=[]
+    for model in models:
+        name=overrides.get(model.get("id"))
+        if name and model.get("pipe"):
+            model=dict(model,name=name)
+            if isinstance(model.get("info"),dict):
+                model["info"]=dict(model["info"],name=name)
+        result.append(model)
+    return result
+
+
+async def sync_model_names(db, previous, names):
+    """Keep published base overrides consistent with the pipe without touching presets."""
+    targets={}
+    for key in previous.keys() | names.keys():
+        provider,mid=key.split(".",1)
+        targets[FID+"."+key]=names.get(key) or f"Tasia · {mid} [{provider}]"
+    if not targets:
+        return
+    records=await db.scalars(select(Model).where(Model.id.in_(targets.keys()),
+                                                Model.base_model_id.is_(None)).with_for_update())
+    for record in records:
+        if record.name!=targets[record.id]:
+            record.name=targets[record.id]
+            record.updated_at=int(time.time())
+
+
 async def persist(db, v):
     await Functions.update_function_valves_by_id(FID,v.model_dump(mode="json"),db=db)
 
@@ -98,22 +152,45 @@ async def wallet(action: str, request: Request, response: Response, user=Depends
         daily,monthly = data.get("daily_limit"),data.get("monthly_limit")
         if not all(type(x) is int and 0<=x<=2147483647 for x in (daily,monthly)):
             raise HTTPException(400,"Invalid spending limit")
-        await asyncio.to_thread(grid.preferences,uid,(revision if data["consent"] else "",daily,monthly))
+        optin = revision if grid.media_rate(v) and data.get("media_consent") is True else ""
+        text_policy=revision+(context.LONG_POLICY if data.get("long_context") is True else "")
+        await asyncio.to_thread(grid.preferences,uid,(text_policy if data["consent"] else "",daily,monthly,optin))
         return {"saved":True}
     if action != "overview":
         raise HTTPException(404)
     policy,daily,monthly = await asyncio.to_thread(grid.preferences,uid)
+    plan = grid.chat_plan(v)
+    preview = grid.preview_limit(v)
+    remaining = await asyncio.to_thread(grid.preview_remaining,uid,preview) if preview else None
     try:
         snapshot = await grid.gateway(v,"overview",avatar=uid)
     except Exception:
-        raise HTTPException(503,"Wallet lookup unavailable") from None
-    return dict(mode=v.mode,currency=v.currency,balance=snapshot["balance"],low_balance=v.low_balance,
+        if not preview:
+            raise HTTPException(503,"Wallet lookup unavailable") from None
+        snapshot = dict(balance=None,d=0,m=0,transactions=[])
+    if plan and snapshot.get("chat_plan")!=plan:
+        raise HTTPException(503,"Chat plan mismatch")
+    rate=grid.media_rate(v)
+    if rate and snapshot.get("media_rate")!=rate:
+        raise HTTPException(503,"Media price mismatch")
+    media_policy,_,_=await asyncio.to_thread(grid.preferences,uid,media=True)
+    names=await display_names()
+    return dict(mode=v.mode,currency=grid.currency_label(v.currency),balance=snapshot["balance"],low_balance=v.low_balance,
+                denominations=await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
+                media_micros=grid.MEDIA_TOKENS*rate,media_consent=bool(rate and media_policy==revision),
+                free_chats=grid.FREE_CHATS if plan else 0,
+                chats_remaining=max(0,grid.FREE_CHATS-snapshot["completed_today"]-snapshot["pending_today"]) if plan else 0,
+                preview_limit=preview,preview_remaining=remaining,
                 daily_remaining=max(0,benefit.daily_tokens-snapshot["d"]),
                 monthly_remaining=max(0,benefit.monthly_tokens-snapshot["m"]),
                 unlimited=benefit.unlimited,discount=benefit.discount,member=tier,
-                models=[m.model_dump(mode="json",include={"provider","id","input","output"})
+                models=[dict(m.model_dump(mode="json",include={"provider","id","input","output"}),display_name=names.get(m.key,""))
                         for m in catalog(v.models_json).values() if grid.allowed(m,benefit,groups)],
-                transactions=snapshot["transactions"],consent=policy==revision,
+                simulation=await asyncio.to_thread(grid.usage_report,uid) if v.mode=="simulate" else None,
+                transactions=snapshot["transactions"],consent=policy in (revision,revision+context.LONG_POLICY),
+                long_context=policy==revision+context.LONG_POLICY,
+                long_context_limit=context.INPUT if plan else 0,
+                default_context_limit=context.DEFAULT_INPUT if plan else 0,
                 daily_limit=daily,monthly_limit=monthly,revision=revision)
 
 
@@ -126,6 +203,12 @@ async def edit(action: str, request: Request, response: Response):
         if len(data) > 4_000_000:
             raise HTTPException(413)
         body = json.loads(data)
+        if action=="denominations":
+            try:
+                updated=await asyncio.to_thread(units.catalog,body["before"],body["units"])
+                return {"units":updated}
+            except ValueError as exc:
+                raise HTTPException(400,str(exc)) from None
         if action == "discover":
             alias = body["provider"]
             return await asyncio.to_thread(discover, alias, body["rules"], await connection(alias))
@@ -133,16 +216,23 @@ async def edit(action: str, request: Request, response: Response):
         if action == "settings":
             v = await current()
             return dict(settings=settings(v),providers=list(aliases),previous=bool(v.previous_json),
+                        denominations=await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
                         groups=[dict(id=g.id,name=g.name) for g in await Groups.get_groups({})])
         if action == "stats":
-            return await grid.gateway(await current(),"stats")
+            v=await current()
+            financial = await grid.gateway(v,"stats")
+            return {**financial,"mode":v.mode,"currency":grid.currency_label(v.currency),
+                    "denominations":await asyncio.to_thread(units.catalog) if grid.currency_label(v.currency)=="Doritos" else [],
+                    "simulation":await asyncio.to_thread(grid.usage_report) if v.mode=="simulate" else None}
         if action not in ("load", "save", "configure", "restore"):
             raise HTTPException(404)
         async with get_async_db_context() as db:
-            if action != "load":
-                await db.execute(select(Function.id).where(Function.id == FID).with_for_update())
+            stmt=select(Function).where(Function.id==FID)
+            fn=await db.scalar(stmt if action=="load" else stmt.with_for_update())
             v = await current(db)
             raw = v.models_json
+            meta=fn.meta or {}
+            names=meta.get("display_names",{})
             if action == "configure":
                 if body["before"] != settings(v) or set(body["settings"]) != set(settings(v)):
                     raise HTTPException(409,"Settings changed. Reload first.")
@@ -165,13 +255,30 @@ async def edit(action: str, request: Request, response: Response):
                 await persist(db,changed)
                 return {"saved":True}
             if action in ("save","restore"):
-                if body["before"] != raw:
+                if body["before"] != named_catalog(raw,names):
                     raise HTTPException(409, "Catalog changed. Reload first.")
-                proposed = v.previous_json if action=="restore" else json.dumps(body["rows"])
+                if action=="restore":
+                    proposed=v.previous_json
+                    updated=meta.get("previous_display_names",{})
+                else:
+                    updated={}
+                    for row in body["rows"]:
+                        name=row.pop("display_name","").strip()
+                        if len(name)>100 or not name.isprintable() or "<" in name or ">" in name:
+                            raise HTTPException(400,"Use a plain display name of up to 100 characters.")
+                        if name:
+                            updated[Policy(**row).key]=name
+                    proposed=json.dumps(body["rows"])
+                checked=validated(proposed,aliases)
+                # Preserve the exact billing revision for name-only changes.
+                if list(catalog(raw).values())!=list(catalog(checked).values()):
+                    v.models_json=checked
+                fn.meta={**meta,"previous_display_names":names,"display_names":updated}
+                await sync_model_names(db,names,updated)
                 v.previous_json = raw
-                v.models_json = raw = validated(proposed,aliases)
                 await persist(db,v)
-            return {"raw": raw}
+                raw,names=v.models_json,updated
+            return {"raw": named_catalog(raw,names)}
     except HTTPException:
         raise
     except Exception:
@@ -194,21 +301,31 @@ async def refresh(v):
         existing = catalog(latest.models_json)
         new = [r for r in additions if Policy(**r).key not in existing]
         if new:
+            fn=await db.get(Function,FID)
+            meta=fn.meta or {}
+            fn.meta={**meta,"previous_display_names":meta.get("display_names",{})}
             latest.previous_json = latest.models_json
             latest.models_json = validated(json.dumps(json.loads(latest.models_json)+new),aliases)
             await persist(db,latest)
 
 
-async def maintenance():
+async def maintenance(request):
     next_scan = 0
     while True:
         try:
             v = await current()
             if v.mode == "live":
                 if v.engine == "grid":
-                    await grid.gateway(v,"recover")
+                    from tasia_media import reconcile
+                    try:
+                        await reconcile(request,v)
+                    finally:
+                        await grid.gateway(v,"recover")
                 elif not os.getenv("TASIA_CONNECTIONS"):
                     await asyncio.to_thread(Wallet(v).recover_abandoned)
+            elif v.mode == "simulate":
+                from tasia_media import reconcile
+                await reconcile(request)
             if v.discovery_minutes and time.monotonic() >= next_scan:
                 await refresh(v)
                 next_scan = time.monotonic()+60*v.discovery_minutes

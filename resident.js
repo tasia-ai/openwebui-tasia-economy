@@ -65,21 +65,47 @@ function render(data) {
   const [mode, description] = modes.get(data.mode);
   write("mode", mode);
   write("billing", description);
+  showSimulation(data.mode === "simulate" ? data.simulation : null);
   document.querySelectorAll(".currency").forEach((el) => {
     el.textContent = data.currency;
   });
   if (data.balance !== null && !Number.isSafeInteger(data.balance)) throw new Error();
-  write("amount", data.balance === null ? "Unavailable" :
-    `${data.balance.toLocaleString()} ${data.currency}`);
+  const units = data.denominations || [];
+  const base = data.balance === null ? "Unavailable" : `${data.balance.toLocaleString()} ${data.currency}`;
+  const primary = largerUnit(units, data.balance);
+  write("amount", primary || base);
+  write("equivalent", primary ? base : "");
+  byId("unitGuide").hidden = !units.length;
+  byId("unitList").replaceChildren(...units.map(u => {
+    const line = document.createElement("div");
+    line.textContent = `${u.symbol} 1 ${u.name}` + (u.value === 1 ? " (base unit)" : ` = ${u.value.toLocaleString()} ${data.currency}`);
+    return line;
+  }));
   const threshold = whole(data.low_balance);
   write("notice", data.balance !== null && data.balance <= threshold ?
     `Low balance · threshold ${threshold.toLocaleString()} ${data.currency}` : "");
+  const preview = data.mode === "simulate" && data.preview_limit > 0;
+  byId("preferences").closest("section").hidden = preview;
+  byId("allowances").hidden = preview;
+  if (preview) {
+    write("mode", "Free chat preview");
+    write("notice", `${whole(data.preview_remaining)} of ${whole(data.preview_limit)} requests remaining. Resets at 00:00 UTC.`);
+    write("billing", "No funds or payment consent required. Failed provider requests release their slots. Prices below are examples only.");
+    if (data.balance === null) write("amount", "Wallet and live history unavailable");
+  }
+  if (data.mode === "live" && data.free_chats) {
+    write("mode", `Live billing · ${whole(data.free_chats)} free chats per day`);
+    write("billing", `${whole(data.chats_remaining)} of ${whole(data.free_chats)} free chats available across all models. ` +
+      `Resets at 00:00 UTC. Pending chats reserve slots. Paid requests require your consent and deduct ${data.currency} from your wallet. ` +
+      "Rates below apply to cl100k_base tokens counted separately for each input message (including history and system text) " +
+      "and the returned answer. A temporary hold covers input and maximum output; unused funds are returned. Fractional costs carry forward.");
+  }
   write("member", text(data.member) || "Standard");
   write("discount", `${whole(data.discount)}%`);
   write("day", data.unlimited ? "Unlimited" : whole(data.daily_remaining).toLocaleString());
   write("month", data.unlimited ? "Unlimited" : whole(data.monthly_remaining).toLocaleString());
   populate("models", data.models, "No models available.", (model) => [
-    text(model.provider), text(model.id), rate(model.input), rate(model.output),
+    text(model.provider), model.display_name ? `${text(model.display_name)} (${text(model.id)})` : text(model.id), rate(model.input), rate(model.output),
   ]);
   populate("history", data.transactions, "No recent transactions.", (tx) => [
     new Date(whole(tx.created) * 1000).toLocaleString(),
@@ -88,6 +114,21 @@ function render(data) {
     money.format(whole(tx.micros) / 1_000_000), whole(tx.charged).toLocaleString(),
   ]);
   byId("consent").checked = data.consent;
+  byId("longControls").hidden = !data.long_context_limit;
+  byId("longContext").checked = data.long_context === true;
+  byId("longContext").disabled = !data.consent;
+  byId("consent").onchange = () => {
+    byId("longContext").disabled = !byId("consent").checked;
+    if (!byId("consent").checked) byId("longContext").checked = false;
+  };
+  if (data.long_context_limit) write("longTerms",`Allow longer paid chat history: up to ${whole(data.default_context_limit).toLocaleString()} input tokens, or ${whole(data.long_context_limit).toLocaleString()} for local Tasia. Longer history can increase charges. Free chats already include this context.`);
+  byId("mediaControls").hidden = !(data.mode === "live" && data.media_micros > 0);
+  byId("mediaConsent").checked = data.media_consent === true;
+  if (!byId("mediaControls").hidden) {
+    const price = (whole(data.media_micros)/1000000).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:6});
+    const alt = largerUnit(units, data.media_micros, 1000000);
+    write("mediaTerms", `I agree to pay ${price} ${data.currency}${alt ? ` (${alt})` : ""} before discounts and allowances per completed image, edit or song (150,000 output units each), including tool calls. Separate from free chats. Batches reserve the full requested amount; incomplete outputs are refunded.`);
+  }
   byId("daily").value = whole(data.daily_limit);
   byId("monthly").value = whole(data.monthly_limit);
   revision = data.revision;
@@ -133,6 +174,8 @@ byId("preferences").addEventListener("submit", (event) => {
   if (busy || !revision) return;
   update({
     consent: byId("consent").checked,
+    ...(!byId("longControls").hidden ? {long_context:byId("longContext").checked} : {}),
+    ...(!byId("mediaControls").hidden ? {media_consent:byId("mediaConsent").checked} : {}),
     daily_limit: whole(Number(byId("daily").value)),
     monthly_limit: whole(Number(byId("monthly").value)),
     revision,

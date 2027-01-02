@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const integrated = location.pathname.endsWith("/api/v1/tasia/");
 $("portalLink").hidden = !integrated;
+$("displayHeading").hidden = !integrated;
+$("sort").querySelector('[value="display_name"]').hidden = !integrated;
 const token = integrated ? "same-origin" : location.hash.slice(1);
 let settings, groups = [], providers = [], pendingSave;
 let rows = [],
@@ -14,7 +16,7 @@ const checkpoint = () => historyRows.push(structuredClone(rows));
 const filtered = () =>
   rows.filter(
     (r) =>
-      key(r).toLowerCase().includes($("query").value.toLowerCase()) &&
+      `${key(r)} ${r.display_name || ""}`.toLowerCase().includes($("query").value.toLowerCase()) &&
       (!$("aliasFilter").value || r.provider === $("aliasFilter").value) &&
       (!$("groupFilter").selectedIndex || r.group === $("groupFilter").value) &&
       (!$("priceFilter").selectedIndex ||
@@ -49,12 +51,14 @@ function normalize(list) {
       !/^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,180}$/.test(r.id) ||
       seen.has(key(r)) ||
       typeof r.enabled !== "boolean" ||
+      (r.display_name != null && (typeof r.display_name !== "string" || r.display_name.length > 100)) ||
       (r.group != null && (typeof r.group !== "string" || r.group.length > 80))
     )
       throw Error("Invalid or duplicate model");
     seen.add(key(r));
     return {
       id: r.id,
+      ...(integrated ? {display_name: (r.display_name || "").trim()} : {}),
       provider: r.provider,
       enabled: r.enabled,
       input: rate(r.input),
@@ -111,6 +115,7 @@ function render() {
     for (const field of [
       "select",
       "id",
+      ...(integrated ? ["display_name"] : []),
       "provider",
       "enabled",
       "input",
@@ -124,6 +129,13 @@ function render() {
       }
       const el = field === "group" ? groupField(r.group) : document.createElement("input");
       el.setAttribute("aria-label", field + " " + id);
+      if (field === "display_name") {
+        el.className = "displayName";
+        el.maxLength = 100;
+        el.setAttribute("aria-label", "Display name " + id);
+        el.placeholder = `Tasia · ${r.id} [${r.provider}]`;
+        el.title = "Clear to restore the default name. Model ID and billing stay unchanged.";
+      }
       if (["select", "enabled"].includes(field)) {
         el.type = "checkbox";
         el.checked = field === "select" ? selected.has(id) : r.enabled;
@@ -138,7 +150,7 @@ function render() {
           const value =
             field === "enabled"
               ? el.checked
-              : field === "group"
+              : field === "group" || field === "display_name"
                 ? el.value.trim()
                 : rate(el.value);
           checkpoint();
@@ -347,6 +359,7 @@ bind("preview", () => {
       r.enabled ? "ON" : "OFF",
       r.input + "/" + r.output,
       r.group || "all groups",
+      ...(integrated ? [r.display_name ? `Name: ${r.display_name}` : "Default name"] : []),
     ].join(" · ");
   for (const r of rows) {
     const old = previous.get(key(r));
@@ -474,12 +487,42 @@ function fields(parent, heading, keys, values, tier = "") {
       if (key === "treasury") el.pattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
       if (key === "connector_url") el.type = "url";
       el.value = Array.isArray(value) ? value.join(", ") : value;
+      if (key === "currency" && ["I$", "L$"].includes(value)) el.value = "Doritos";
     }
     label.append(el);
     grid.append(label);
   }
 }
+let denominations = [];
+function displayUnits() {
+  $("unitEditor").hidden = !denominations.length;
+  $("unitFields").replaceChildren();
+  for (const unit of denominations) {
+    const row = node("div");
+    row.className = "grid";
+    for (const [key, title] of Object.entries({symbol:"Symbol", name:"Singular", plural:"Plural", value:"Doritos"})) {
+      const label = node("label", title), input = node("input");
+      input.name = key;
+      if (key === "value") input.type = "number";
+      input.value = unit[key];
+      input.disabled = unit.value === 1;
+      label.append(input);
+      row.append(label);
+    }
+    $("unitFields").append(row);
+  }
+}
+bind("saveUnits", async () => {
+  const units = Array.from($("unitFields").children, row =>
+    Object.fromEntries(Array.from(row.querySelectorAll("input"), el =>
+      [el.name, el.type === "number" ? el.valueAsNumber : el.value.trim()])));
+  if (!confirm("Update display denominations for all wallets? Balances and prices will not change.")) return;
+  denominations = (await api("denominations", {before: denominations, units})).units;
+  displayUnits();
+  info("Denominations saved.");
+});
 function displaySettings() {
+  displayUnits();
   for (const id of ["billingFields", "tiers", "schedule"]) $(id).replaceChildren();
   for (const [title, keys] of billingSections) fields($("billingFields"), title, keys, settings);
   fields($("schedule"), "Automatic discovery", ["discovery_minutes"], settings);
@@ -494,6 +537,7 @@ function displaySettings() {
 async function loadSettings() {
   const data = await api("settings");
   ({settings, providers, groups} = data);
+  denominations = data.denominations || [];
   const providerSelect = node("select");
   providerSelect.id = "provider";
   providerSelect.setAttribute("aria-label", "Provider");
@@ -517,6 +561,7 @@ bind("configure", () => {
     const label = (tier ? tiers[tier] + " · " : "") + labelFor(key);
     if (!el.checkValidity()) throw Error(label + ": " + el.validationMessage);
     let value = el.value.trim();
+    if (key === "currency" && value === "Doritos" && ["I$", "L$"].includes(target[key])) continue;
     if (el.type === "checkbox") value = el.checked;
     if (el.type === "number") value = el.valueAsNumber;
     if (key === "models") value = value.split(",").map(s => s.trim()).filter(Boolean);
@@ -567,11 +612,12 @@ function showStats() {
     for (const key of ["created", "avatar", "model", "state", "charged", "prompt_tokens", "completion_tokens"])
       tr.insertCell().textContent = tx[key] ?? "—";
   }
-  if (!$("transactions").rows.length) info("No matching transactions");
-  else info($("transactions").rows.length + " transactions");
+  if (!$("transactions").rows.length) info("No matching live transactions");
+  else info($("transactions").rows.length + " live transactions");
 }
 async function stats() {
   const data = await api("stats");
+  showSimulation((data.mode || settings.mode) === "simulate" ? data.simulation : null, true);
   transactions = data.transactions;
   $("summary").replaceChildren();
   function metric(name, value) {
@@ -583,7 +629,11 @@ async function stats() {
     card.append(node("strong", value ?? "—"));
     $("summary").append(card);
   }
-  for (const [name, value] of Object.entries(data.summary)) metric(name, value);
+  for (const [name, value] of Object.entries(data.summary))
+    if (["charged","total_charged"].includes(name) && data.currency) {
+      const alt = largerUnit(data.denominations, value);
+      metric(name, `${value} ${data.currency}${alt ? ` (${alt})` : ""}`);
+    } else metric(name, value);
   showStats();
 }
 $("txFilter").oninput = showStats;

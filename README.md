@@ -81,8 +81,9 @@ saves with a PostgreSQL row lock. Do not edit Valves concurrently in another UI.
 
 In this staging configuration the Pipe rejects non-admin requests and existing
 native access remains unchanged. **This is not a billing perimeter.** The
-optional `TASIA_RESIDENT_ROLLOUT=1` guard covers grid-domain and linked SSO
-accounts. Other identities retain native access. It restricts WebUI chat dispatch and native OpenAI/Ollama generation
+optional `TASIA_RESIDENT_ROLLOUT=1` guard covers all non-admin accounts.
+Only managed chat models are listed for them. Live managed generation requires
+linked grid SSO. Admins retain native access. The guard restricts WebUI chat dispatch and native OpenAI/Ollama generation
 handlers. Before any rollout, separately secure provider ingress, test every
 enabled integration with a resident account, restrict other proxies and tools,
 and verify background tasks. Keep live settlement off for money services that
@@ -114,6 +115,8 @@ Open the full local URL printed by the command, including the fragment. Keep it 
 - Filter by provider, model or status. **Select filtered** adds all matches to the selection, including across searches. Clear selection before starting a different batch.
 - Enable, disable, remove, set both rates, make free, adjust by percentage or assign one Open WebUI group UUID. A blank group permits all users with access. Group restrictions apply at request time.
 - **Export** backs up the draft and discovery rules. **Import** restores them. **Undo** restores the previous table. **Preview changes → Save to Open WebUI** updates the Pipe catalog. Refresh Open WebUI. Disable is also enforced on each new request.
+- In the integrated administrator table, edit **Display name** beside the model ID. Search by name, ID or provider. Clear the name to restore the default. After saving, refresh WebUI to see the new name in the picker and wallet. Names are stored separately from billing policy, so a rename alone does not reset consent or change routing.
+  Saving or restoring names also updates existing managed WebUI base records. The pipe list and picker use the same names. Native models and workspace presets are left alone.
 - Saving uses GET `/api/v1/functions/id/tasia_economy/valves` followed by POST to that path plus `/update`. Avoid simultaneous edits. The editor checks the previous catalog before saving, but the API offers no atomic version check.
 - Discovery rules use shell globs on the model ID, first match wins. They run when you click Discover and are stored with exported JSON. Existing models keep their prices. No scheduled synchronization or changes to unrelated Open WebUI models.
 
@@ -140,7 +143,7 @@ In **Functions → Tasia Economy → Valves**, set the fields below.
 | tls | On by default. Configure trusted CA certificates or TASIA_CA_FILE on the backend |
 | wallet_table, uuid_column, balance_column | Exact SQL identifiers, case-sensitive where supported. No schema prefix or SQL expressions |
 | ledger_table | Dedicated AI ledger, defaults to tasia_ledger |
-| currency | Display symbol such as I$ |
+| currency | Currency label. The grid displays legacy I$ and L$ settings as Doritos without changing consent. |
 | minimum_balance | Whole wallet units that must remain after the hold |
 | daily_limit, monthly_limit | Whole units per avatar over rolling 24-hour and 30-day windows. Zero disables each limit. Live mode only |
 | prompt_limit, output_limit | Token ceilings used to calculate the hold. Defaults 4096 and 1024 |

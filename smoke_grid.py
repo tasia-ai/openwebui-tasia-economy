@@ -4,6 +4,9 @@ No external database targets, MoneyD settings or viewer connections. Each suite
 gets a new container. The fake DB implements Native.journal's MoneyD interface.
 """
 import os
+import asyncio
+import tempfile
+from types import SimpleNamespace
 import secrets
 import subprocess
 import sys
@@ -17,7 +20,7 @@ from unittest.mock import patch
 
 import pymysql
 
-from grid_ledger import Ledger, UNIT, HOLD_TTL
+from grid_ledger import Ledger, UNIT, HOLD_TTL, CHAT_PLAN
 from grid_native import Native
 
 ROOT = Path(__file__).resolve().parent
@@ -77,12 +80,15 @@ class FixtureNative:
         self.online = True
         self.fail_kind = None
         self.pushes = []
+        self.receipts = []
 
     def connect(self):
         return pymysql.connect(**self.args)
 
-    def notify(self, avatar):
+    def notify(self, avatar, charged=0):
         self.pushes.append(avatar)
+        if charged:
+            self.receipts.append((avatar,charged))
         if self.online is None:
             raise TimeoutError("synthetic notification timeout")
         return self.online
@@ -151,6 +157,119 @@ class GridTests(unittest.TestCase):
         self.assertEqual(len(self.sql("SELECT UUID FROM transactions")), journal_count)
         held = self.sql("SELECT COALESCE(SUM(held),0) AS h FROM tasia_holds WHERE state='held'")
         self.assertEqual(held[0]["h"], escrow)
+
+    def test_tool_to_ledger(self):
+        import grid_client as grid
+        import tasia_media as media
+        from tasia_economy import Pipe
+        from grid_worker import dispatch
+        self.config.update(chat_plan=CHAT_PLAN,media_rate=750)
+        self.sql("UPDATE balances SET balance=500 WHERE `user`=%s",(self.uid,))
+        v=Pipe.Valves(engine="grid",mode="live",treasury=self.bank,require_uuid_subject=True)
+        async def local(config,action,**kw):
+            return dispatch(self.ledger,dict(action=action,**kw))
+        async def song():
+            return "🎵 Song 'fixture' generated successfully!\n\n**Download:** [fixture](file)"
+        @media.image_outputs
+        async def images(request,form_data,metadata,user):
+            return [{"id":"generated-fixture"}]
+        async def exercise():
+            await images(None,SimpleNamespace(n=2),{"message_id":"batch"},{})
+            tool=media.song_tool(song,{},{"message_id":"music"})
+            await tool()
+            with self.assertRaises(ValueError):
+                await tool()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,TASIA_PRIVATE_DIR=tmp,
+                TASIA_CHAT_PLAN=CHAT_PLAN,TASIA_MEDIA_RATE="750",TASIA_ALLOW_LIVE="YES",TASIA_RESIDENT_ROLLOUT="1"), \
+                patch.object(media,"actor",return_value=media.Billing(v,self.uid,{})), \
+                patch.object(grid,"membership",return_value=("regular",v.benefits["regular"],set())), \
+                patch.object(grid,"gateway",side_effect=local):
+            grid.preferences(self.uid,("",0,0,grid.revision(v,"regular")))
+            asyncio.run(exercise())
+        self.assertEqual(self.ledger.stats()["summary"],dict(tokens=300000,charged=225,calls=2))
+        self.assertEqual(self.ledger.overview(self.uid)["balance"],275)
+        self.assertEqual(self.ledger.overview(self.bank)["balance"],227)
+        self.assertEqual(self.ledger.overview(self.esc)["balance"],0)
+
+    def test_media_partial_batch_consent_and_chat_isolation(self):
+        self.config.update(chat_plan=CHAT_PLAN,media_rate=750)
+        self.sql("UPDATE balances SET balance=500 WHERE `user`=%s",(self.uid,))
+        q=self.request(chat_plan=CHAT_PLAN,model="@image",prompt_tokens=0,completion_tokens=300000,
+                       input_rate=0,output_rate=750)
+        for invalid in [dict(consent=False),dict(daily_limit=224),dict(output_rate=1),
+                        dict(completion_tokens=1),dict(model="@song")]:
+            with self.assertRaises(ValueError):
+                self.ledger.reserve(q|invalid)
+        reservation=self.ledger.reserve(q)
+        self.assertEqual(reservation["held"],225)
+        self.assertFalse(reservation["free_chat"])
+        self.assertEqual(self.ledger.overview(self.uid)["pending_today"],0)
+        with self.assertRaises(ValueError):
+            self.ledger.finish(self.uid,q["request_id"],(0,123))
+        image=self.ledger.finish(self.uid,q["request_id"],(0,150000))
+        self.assertEqual((image["charged"],image["balance"]),(112,388))
+        song=q|dict(model="@song",completion_tokens=150000,request_id=new_id())
+        self.assertEqual(self.ledger.reserve(song)["held"],113)
+        paid=self.ledger.finish(self.uid,song["request_id"],(0,150000))
+        self.assertEqual((paid["charged"],paid["balance"]),(113,275))
+        self.ledger.finish(self.uid,song["request_id"],(0,150000))
+        failed=song|dict(request_id=new_id())
+        self.ledger.reserve(failed)
+        self.assertEqual(self.ledger.finish(self.uid,failed["request_id"])["balance"],275)
+        self.assertEqual(self.ledger.overview(self.uid)["completed_today"],0)
+        self.assertTrue(self.ledger.reserve(self.request(chat_plan=CHAT_PLAN,consent=False))["free_chat"])
+        self.assertEqual(self.ledger.stats()["summary"],dict(tokens=300000,charged=225,calls=2))
+
+    def test_twenty_free_then_paid(self):
+        self.config["chat_plan"]=CHAT_PLAN
+        with self.assertRaises(ValueError):
+            self.ledger.reserve(self.request())
+        def request(**opts):
+            return self.request(chat_plan=CHAT_PLAN,**opts)
+        for i in range(19):
+            q=request(consent=False,daily_tokens=100)
+            self.assertTrue(self.ledger.reserve(q)["free_chat"])
+            self.assertTrue(self.ledger.reserve(q)["duplicate"])
+            self.assertEqual(self.ledger.finish(self.uid,q["request_id"],(2,1))["micros"],0)
+        def race(q):
+            try:
+                return self.ledger.reserve(q)["free_chat"]
+            except ValueError:
+                return False
+        candidates=[request() for _ in range(4)]
+        with ThreadPoolExecutor(4) as pool:
+            results=list(pool.map(race,candidates))
+        self.assertEqual(results.count(True),1)
+        self.ledger.finish(self.uid,candidates[results.index(True)]["request_id"])
+        q=request(consent=False)
+        self.assertTrue(self.ledger.reserve(q)["free_chat"])
+        self.ledger.finish(self.uid,q["request_id"],(2,1))
+        overview=self.ledger.overview(self.uid)
+        self.assertEqual((overview["completed_today"],overview["pending_today"],overview["d"]),(20,0,0))
+        with self.assertRaises(PermissionError):
+            self.ledger.reserve(request(consent=False))
+        with self.assertRaises(ValueError):
+            self.ledger.reserve(request(daily_limit=1))
+        self.check(10,0,2,0)
+        q=request()
+        self.assertFalse(self.ledger.reserve(q)["free_chat"])
+        self.check(4,6,2,1)
+        self.ledger.finish(self.uid,q["request_id"],(1,2))
+        self.check(7,0,5,3)
+        self.sql("UPDATE tasia_holds SET created=created-86400")
+        self.assertTrue(self.ledger.reserve(request(consent=False))["free_chat"])
+
+    def test_full_capture_receipt_and_silent_retry(self):
+        q=self.request()
+        self.ledger.reserve(q)
+        self.assertEqual(self.native.receipts,[])
+        self.native.online=False
+        self.ledger.finish(self.uid,q["request_id"],(4,2))
+        self.native.online=True
+        self.ledger.sync()
+        self.ledger.finish(self.uid,q["request_id"],(4,2))
+        self.assertEqual(self.native.receipts,[(self.uid,6)])
+        self.check(4,0,8,2)
 
     def test_journal_and_idempotent_finish(self):
         q = self.request()
