@@ -501,14 +501,13 @@ async def run_media(user,request,metadata,body,operation,params,uid,confirm_requ
     from open_webui.utils.tool_permissions import requires_tool_approval
     chat=(metadata or {}).get("chat_id")
     tool=await resolve_proxy(user,request,metadata,operation)
-    if operation in ("generate_image","edit_image") and "model" not in params and chat:
-        selected=await asyncio.to_thread(renderer,uid,chat)
-        if selected and (operation=="generate_image" or selected.startswith("flux2-") or selected=="z-image"):
-            params["model"]=selected
+    if operation in ("generate_image","edit_image") and "model" not in params:
+        selected=await asyncio.to_thread(renderer,uid,chat) if chat else None
+        params={**params,"model":selected or "qwen-image-2.1-uc"}
     if operation=="edit_image":
-        params.setdefault("model","flux2-klein-4b")
-        if params["model"] not in IMAGE_MODELS or not (params["model"].startswith("flux2-") or params["model"]=="z-image"):
-            return "Edits require a local Flux 2 or Z-Image model. No image was sent or generated."
+        if params["model"] not in IMAGE_MODELS:
+            return (f"**{params['model']}** has no edit route here. Your selection is unchanged. "
+                    "For a one-time local edit, add “using Qwen” to your request. No image was sent or charged.")
         params["mode"]="img2img"
         source=await edit_source(user,metadata,body)
     params=await choose_prompt(metadata,operation,params)

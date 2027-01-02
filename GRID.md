@@ -403,7 +403,10 @@ picture, `!edit`, `!img2img`, `!image` or a direct edit request uses the
 local edit tool instead of text-to-image. Without an attachment, `!edit`
 and `!img2img` look for the last generated WebUI image in the current branch.
 Only inline image data and the current user's own WebUI files are accepted.
-Edits default to Flux 2 Klein 4B; local Flux 2 or Z-Image can be selected.
+Edits and new images share the same selection: explicit one-request choice,
+then saved chat model, then local Qwen Image 2.1. Qwen uses its native
+reference input. External generation-only choices stop before an edit
+instead of switching models. Use “using Qwen” for a one-time override.
 The source is never sent to an external generator or included in approvals.
 
 For new images start a message with `!image ` and a prompt or `!song ` and

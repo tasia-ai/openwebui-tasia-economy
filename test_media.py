@@ -103,8 +103,31 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("![image]",await edit())
             self.assertNotIn("private-pixels",str(approval.await_args))
             self.assertEqual(render.await_args.args[2:],
-                ("edit_image",dict(prompt="blue",image="private-pixels",mode="img2img",model="flux2-klein-4b")))
+                ("edit_image",dict(prompt="blue",image="private-pixels",mode="img2img",model="qwen-image-2.1-uc")))
             self.assertEqual(grid.usage_report()["media"],[dict(kind="image",items=1,tokens=150000)])
+
+    async def test_edit_respects_selected_model(self):
+        tool=SimpleNamespace(tasia_mcp_image=AsyncMock(return_value="fixture"))
+        with patch.dict(sys.modules,{"open_webui.utils.tool_permissions":SimpleNamespace(requires_tool_approval=AsyncMock())}), \
+             patch.object(media,"resolve_proxy",return_value={"callable":tool}), \
+             patch.object(media,"edit_source",return_value="pixels") as source, \
+             patch.object(media,"choose_prompt",side_effect=lambda m,o,p:p), \
+             patch.object(media,"confirm_image",return_value=True):
+            async def edit(prompt):
+                return await media.run_media(None,None,{"chat_id":"chat"},{},"edit_image",media.image_params(prompt),"u",True)
+            for name in media.IMAGE_MODELS:
+                media.renderer("u","chat",name)
+                await edit("blue")
+                self.assertEqual(tool.tasia_mcp_image.await_args.args[0]["model"],name)
+            media.renderer("u","chat","nano-banana-pro")
+            source.reset_mock()
+            tool.tasia_mcp_image.reset_mock()
+            self.assertIn("nano-banana-pro",await edit("blue"))
+            source.assert_not_called()
+            tool.tasia_mcp_image.assert_not_called()
+            await edit("blue using Qwen")
+            self.assertEqual(tool.tasia_mcp_image.await_args.args[0]["model"],"qwen-image-2.1-uc")
+            self.assertEqual(media.renderer("u","chat"),"nano-banana-pro")
 
     def test_select_renderer(self):
         examples=[
